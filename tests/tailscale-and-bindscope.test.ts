@@ -316,8 +316,8 @@ describe("PortScanner bindScope classification", () => {
   });
 });
 
-describe("Portal v1.2.0 schemas and PortalService fields", () => {
-  it("defaults bindScope and tailscaleIp in schemas and emits version 1.2.0 + tailscaleIp", () => {
+describe("Portal v0.4.0 schemas and PortalService fields", () => {
+  it("defaults bindScope and tailscaleIp in schemas and emits version 0.4.0 + tailscaleIp", () => {
     const parsedPort = DetectedPortServiceSchema.parse({
       port: 3000,
       processName: "node",
@@ -340,7 +340,7 @@ describe("Portal v1.2.0 schemas and PortalService fields", () => {
     });
 
     const state = service.getState();
-    expect(state.version).toBe("1.3.0");
+    expect(state.version).toBe("0.4.0");
     expect("tailscaleIp" in state).toBe(true);
     expect(state.tailscaleIp === null || typeof state.tailscaleIp === "string").toBe(true);
 

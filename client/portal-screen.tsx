@@ -35,11 +35,16 @@ import {
 import {
   ConnectionModeModal,
   ExternalBrowserModal,
+  InstallLogViewer,
   discoverLocalControllerQuick,
   type ExternalBrowserTarget,
 } from "./external-browser-modal.js";
 import { messages } from "./messages.js";
-import { installPortalToPeerHost, type PeerInstallStage } from "./peer-installer.js";
+import {
+  PeerInstallError,
+  installPortalToPeerHost,
+  type PeerInstallStage,
+} from "./peer-installer.js";
 import {
   LOCAL_HOST_SELECTOR,
   buildDetectedItems,
@@ -337,6 +342,9 @@ export function PortalPortsView({
   const [modeModalOpen, setModeModalOpen] = useState(false);
   const [missingPortalPeers, setMissingPortalPeers] = useState<Array<{ serverId: string; label: string }>>([]);
   const [peerInstallState, setPeerInstallState] = useState<{ serverId: string; stage: PeerInstallStage } | null>(null);
+  const [peerInstallLogs, setPeerInstallLogs] = useState<string[]>([]);
+  const [peerInstallError, setPeerInstallError] = useState<string | null>(null);
+  const [showPeerInstallLogs, setShowPeerInstallLogs] = useState(false);
   const [peerScanNonce, setPeerScanNonce] = useState(0);
 
   const seenPortsRef = useRef<Set<string> | null>(null);
@@ -549,11 +557,15 @@ export function PortalPortsView({
   const handleInstallToUnconfiguredPeer = useCallback(
     async (peer: { serverId: string; label: string }) => {
       setPeerInstallState({ serverId: peer.serverId, stage: "bundling" });
+      setPeerInstallError(null);
+      setPeerInstallLogs([]);
+      setShowPeerInstallLogs(false);
       try {
         await installPortalToPeerHost({
           targetServerId: peer.serverId,
           fetchBundle: () => fetchSelfBundle({}),
           onStage: (stage) => setPeerInstallState({ serverId: peer.serverId, stage }),
+          onLog: (lines) => setPeerInstallLogs(lines),
         });
         toast.show(t("oneClick.installedToast").replace("{host}", peer.label), {
           variant: "success",
@@ -561,7 +573,13 @@ export function PortalPortsView({
         setMissingPortalPeers((prev) => prev.filter((p) => p.serverId !== peer.serverId));
         setPeerScanNonce((n) => n + 1);
       } catch (err) {
-        toast.error(`${t("oneClick.installFailed")}: ${formatErrorMessage(err)}`);
+        const msg = formatErrorMessage(err);
+        if (err instanceof PeerInstallError && err.logs.length > 0) {
+          setPeerInstallLogs(err.logs);
+        }
+        setPeerInstallError(msg);
+        setShowPeerInstallLogs(true);
+        toast.error(`${t("oneClick.installFailed")}: ${msg}`);
       } finally {
         setPeerInstallState(null);
       }
@@ -1662,39 +1680,48 @@ export function PortalPortsView({
         </View>
 
         {/* Reverse 1-click install bar for connected online hosts without Portal */}
-        {missingPortalPeers.length > 0 ? (
-          <View style={[styles.card, { borderColor: colors.accent }]}>
+        {missingPortalPeers.length > 0 || peerInstallError ? (
+          <View style={[styles.card, { borderColor: peerInstallError ? colors.statusDanger : colors.accent }]}>
             <View style={{ gap: 2 }}>
               <Text style={styles.sectionTitle}>{t("oneClick.unconfiguredTitle")}</Text>
               <Text style={styles.muted}>{t("oneClick.unconfiguredHint")}</Text>
             </View>
-            <View style={styles.row}>
-              {missingPortalPeers.map((peer) => {
-                const isInstalling = peerInstallState?.serverId === peer.serverId;
-                const stageLabel = isInstalling
-                  ? peerInstallState.stage === "bundling"
-                    ? t("oneClick.stageBundling")
-                    : peerInstallState.stage === "connecting"
-                      ? t("oneClick.stageConnecting").replace("{host}", peer.label)
-                      : peerInstallState.stage === "transferring"
-                        ? t("oneClick.stageTransferring").replace("{host}", peer.label)
-                        : t("oneClick.stageActivating").replace("{host}", peer.label)
-                  : undefined;
-                return (
-                  <ActionButton
-                    key={peer.serverId}
-                    label={t("oneClick.installToPeer").replace("{host}", peer.label)}
-                    loading={isInstalling}
-                    loadingLabel={stageLabel}
-                    disabled={Boolean(peerInstallState)}
-                    primary
-                    subtle
-                    onPress={() => void handleInstallToUnconfiguredPeer(peer)}
-                    colors={colors}
-                  />
-                );
-              })}
-            </View>
+            {missingPortalPeers.length > 0 ? (
+              <View style={styles.row}>
+                {missingPortalPeers.map((peer) => {
+                  const isInstalling = peerInstallState?.serverId === peer.serverId;
+                  const stageLabel = isInstalling
+                    ? peerInstallState.stage === "bundling"
+                      ? t("oneClick.stageBundling")
+                      : peerInstallState.stage === "connecting"
+                        ? t("oneClick.stageConnecting").replace("{host}", peer.label)
+                        : peerInstallState.stage === "transferring"
+                          ? t("oneClick.stageTransferring").replace("{host}", peer.label)
+                          : t("oneClick.stageActivating").replace("{host}", peer.label)
+                    : undefined;
+                  return (
+                    <ActionButton
+                      key={peer.serverId}
+                      label={t("oneClick.installToPeer").replace("{host}", peer.label)}
+                      loading={isInstalling}
+                      loadingLabel={stageLabel}
+                      disabled={Boolean(peerInstallState)}
+                      primary
+                      subtle
+                      onPress={() => void handleInstallToUnconfiguredPeer(peer)}
+                      colors={colors}
+                    />
+                  );
+                })}
+              </View>
+            ) : null}
+            <InstallLogViewer
+              colors={colors}
+              logs={peerInstallLogs}
+              error={peerInstallError}
+              expanded={showPeerInstallLogs}
+              onToggleExpanded={() => setShowPeerInstallLogs((v) => !v)}
+            />
           </View>
         ) : null}
 

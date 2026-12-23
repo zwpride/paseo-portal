@@ -414,7 +414,7 @@ export const WebWsCloseInputSchema = z.object({
 export type WebWsCloseInput = z.infer<typeof WebWsCloseInputSchema>;
 
 // ============================================================================
-// Self-install bundle schema (v1.3.0)
+// Self-install bundle schema (v0.4.0)
 // ============================================================================
 
 export const SelfInstallBundleSchema = z.object({

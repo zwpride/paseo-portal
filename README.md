@@ -4,7 +4,7 @@
 
 只需在 **远端 Linux 主机安装一次**，无需在 Mac 重复安装、无需配对码、无需 SSH 或公网端口。自动发现远端监听中的看板/服务并探测网页 `<title>` 与 HTTP 状态码，在 **`https://app.paseo.sh`**、**Paseo Desktop** 和 **移动端** 里直接打开 **增强型内置浏览器**（支持实时 HTTP / SSE / 双向 WebSocket、多标签页、视口切换、与 Agent 对话分屏并排，以及可折叠 `Console / Network` 调试台与一键复制诊断日志）。
 
-- **版本**：`1.3.0`（要求 Paseo `>=0.22.0`，Node.js `>=22`）
+- **版本**：`0.4.0`（要求 Paseo `>=0.22.0`，Node.js `>=22`）
 - **开源协议**：[Apache-2.0](LICENSE) · `Copyright 2026 zwpride`（独立洁净室实现，详见 [NOTICE](NOTICE)）
 - **更新日志**：[CHANGELOG.md](CHANGELOG.md)
 - **文档导航**：[架构设计](docs/ARCHITECTURE.md) · [安装与运维](docs/INSTALL_AND_OPERATIONS.md) · [应用兼容性](docs/APP_COMPATIBILITY.md) · [验收与基准报告](docs/ACCEPTANCE_REPORT.md)

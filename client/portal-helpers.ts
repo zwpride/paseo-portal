@@ -2,6 +2,16 @@ import type { DetectedPortService } from "../shared/types.js";
 
 export const LOCAL_HOST_SELECTOR = "__local__";
 export const MAC_INSTALL_CMD = "paseo plugin install git:zwpride/paseo-portal";
+export const OFFLINE_BUNDLE_VERSION = "0.4.0";
+
+export function buildLocalOfflineBundleFilename(version = OFFLINE_BUNDLE_VERSION): string {
+  return `paseo-portal-${version}.tar.gz`;
+}
+
+export function buildLocalOfflineInstallCmd(version = OFFLINE_BUNDLE_VERSION): string {
+  const filename = buildLocalOfflineBundleFilename(version);
+  return `mkdir -p ~/.paseo/portal-pkg/paseo-portal && tar -xzf ~/Downloads/${filename} -C ~/.paseo/portal-pkg/paseo-portal && (paseo plugin install ~/.paseo/portal-pkg/paseo-portal || /Applications/Paseo.app/Contents/Resources/bin/paseo plugin install ~/.paseo/portal-pkg/paseo-portal)`;
+}
 
 export interface WorkspaceRefLike {
   readonly id: string;

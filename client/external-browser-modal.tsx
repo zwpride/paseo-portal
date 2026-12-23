@@ -7,13 +7,24 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
-import { Pressable, Text, View, type ViewStyle } from "react-native";
+import { Pressable, ScrollView, Text, View, type ViewStyle } from "react-native";
 import * as Rpc from "../shared/rpc.js";
-import type { PortalFullState } from "../shared/types.js";
+import type { PortalFullState, SelfInstallBundle } from "../shared/types.js";
 import { messages } from "./messages.js";
-import { installPortalToPeerHost, type PeerInstallStage } from "./peer-installer.js";
+import {
+  PeerInstallError,
+  classifyLocalClientCandidates,
+  detectClientPlatform,
+  installPortalToPeerHost,
+  probePeerHostPaths,
+  type PeerHostCandidate,
+  type PeerInstallStage,
+} from "./peer-installer.js";
 import {
   MAC_INSTALL_CMD,
+  OFFLINE_BUNDLE_VERSION,
+  buildLocalOfflineBundleFilename,
+  buildLocalOfflineInstallCmd,
   formatErrorMessage,
   normalizeLocalPath,
   resolveTailscaleDirectUrl,
@@ -181,9 +192,165 @@ function formatPeerStage(
   }
 }
 
+function downloadBundleArchive(bundle: SelfInstallBundle): string {
+  const filename = buildLocalOfflineBundleFilename(bundle.version || OFFLINE_BUNDLE_VERSION);
+  const g = globalThis as {
+    document?: {
+      createElement: (tag: string) => {
+        href: string;
+        download: string;
+        style: { display: string };
+        click: () => void;
+      };
+      body: {
+        appendChild: (node: unknown) => void;
+        removeChild: (node: unknown) => void;
+      };
+    };
+    Blob?: new (parts: unknown[], options?: { type?: string }) => unknown;
+    URL?: {
+      createObjectURL?: (blob: unknown) => string;
+      revokeObjectURL?: (url: string) => void;
+    };
+  };
+  if (typeof atob !== "function" || !g.document || !g.Blob) {
+    throw new Error("Browser download API is unavailable in this environment");
+  }
+  const cleanB64 = bundle.tarGzBase64.replace(/\s+/g, "");
+  let href = `data:application/gzip;base64,${cleanB64}`;
+  let objectUrlToRevoke: string | null = null;
+  if (typeof g.URL?.createObjectURL === "function") {
+    const binary = atob(cleanB64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new g.Blob([bytes], { type: "application/gzip" });
+    objectUrlToRevoke = g.URL.createObjectURL(blob);
+    href = objectUrlToRevoke;
+  }
+  const anchor = g.document.createElement("a");
+  anchor.href = href;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  g.document.body.appendChild(anchor);
+  anchor.click();
+  g.document.body.removeChild(anchor);
+  if (objectUrlToRevoke && typeof g.URL?.revokeObjectURL === "function") {
+    const revoke = g.URL.revokeObjectURL;
+    setTimeout(() => revoke(objectUrlToRevoke!), 10_000);
+  }
+  return filename;
+}
+
+export function InstallLogViewer({
+  colors,
+  logs,
+  error,
+  expanded,
+  onToggleExpanded,
+}: {
+  colors: PluginSurfaceProps["theme"]["colors"];
+  logs: readonly string[];
+  error: string | null;
+  expanded: boolean;
+  onToggleExpanded: () => void;
+}): JSX.Element | null {
+  const { t } = useTranslation(messages);
+  const toast = useToast();
+
+  if (!error && logs.length === 0) return null;
+
+  const handleCopyLogs = async () => {
+    const parts: string[] = [];
+    if (error) parts.push(`ERROR: ${error}`);
+    if (logs.length > 0) parts.push(...logs);
+    try {
+      await copyText(parts.join("\n"));
+      toast.show(t("oneClick.logsCopied"), { variant: "success" });
+    } catch (err) {
+      toast.error(formatErrorMessage(err, t("forwards.copyFailed")));
+    }
+  };
+
+  return (
+    <View
+      style={{
+        gap: 6,
+        backgroundColor: colors.surface0,
+        borderWidth: 1,
+        borderColor: error ? colors.statusDanger : colors.border,
+        borderRadius: 6,
+        padding: 8,
+      }}
+    >
+      {error ? (
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+          <Icon name="AlertTriangle" size={14} color={colors.statusDanger} />
+          <Text
+            selectable
+            style={{ color: colors.statusDanger, fontSize: 11, fontWeight: "600", flex: 1, lineHeight: 16 }}
+          >
+            {t("oneClick.installFailed")}: {error}
+          </Text>
+        </View>
+      ) : null}
+
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          onPress={onToggleExpanded}
+          style={{ ...({ cursor: "pointer" } as ViewStyle) }}
+        >
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+            {t("oneClick.logsToggle").replace("{count}", String(logs.length))} {expanded ? "▾" : "▸"}
+          </Text>
+        </Pressable>
+        <ModalButton
+          label={t("oneClick.copyLogs")}
+          onPress={() => void handleCopyLogs()}
+          colors={colors}
+          subtle
+        />
+      </View>
+
+      {expanded ? (
+        <ScrollView
+          style={{
+            maxHeight: 170,
+            backgroundColor: colors.surface1,
+            borderRadius: 4,
+            borderWidth: 1,
+            borderColor: colors.border,
+            padding: 6,
+          }}
+        >
+          <Text
+            selectable
+            style={{
+              color: colors.foreground,
+              fontSize: 10.5,
+              fontFamily: "monospace",
+              lineHeight: 15,
+            }}
+          >
+            {logs.length > 0 ? logs.join("\n") : t("oneClick.logsEmpty")}
+          </Text>
+        </ScrollView>
+      ) : null}
+    </View>
+  );
+}
+
 function MacInstallGuideCard({
   colors,
-  polling,
   heading,
   currentHostId,
   hostLabel,
@@ -192,7 +359,7 @@ function MacInstallGuideCard({
   onInstalledComplete,
 }: {
   colors: PluginSurfaceProps["theme"]["colors"];
-  polling: boolean;
+  polling?: boolean;
   heading?: string;
   currentHostId?: string;
   hostLabel?: string;
@@ -204,11 +371,26 @@ function MacInstallGuideCard({
   const toast = useToast();
   const hosts = useHosts();
   const fetchSelfBundle = useRpc(Rpc.getSelfInstallBundle);
-  const [copied, setCopied] = useState(false);
+  const [copiedOffline, setCopiedOffline] = useState(false);
+  const [copiedGit, setCopiedGit] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const [pulseBright, setPulseBright] = useState(true);
   const [installingServerId, setInstallingServerId] = useState<string | null>(null);
   const [installStage, setInstallStage] = useState<PeerInstallStage | "waiting" | null>(null);
+  const [installLogs, setInstallLogs] = useState<string[]>([]);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const [showLogs, setShowLogs] = useState(false);
+  const [showManual, setShowManual] = useState(false);
+  const [showOtherHosts, setShowOtherHosts] = useState(false);
+  const [peerPaths, setPeerPaths] = useState<Record<string, string[]>>({});
+  const [probedDone, setProbedDone] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyGitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clientPlatform = useMemo(() => detectClientPlatform(), []);
+  const offlineFilename = buildLocalOfflineBundleFilename(OFFLINE_BUNDLE_VERSION);
+  const offlineInstallCmd = buildLocalOfflineInstallCmd(OFFLINE_BUNDLE_VERSION);
 
   const peerHosts = useMemo(
     () =>
@@ -220,77 +402,187 @@ function MacInstallGuideCard({
       }),
     [currentHostId, hostLabel, hosts],
   );
-  const [showManual, setShowManual] = useState(peerHosts.length === 0);
+
+  const peerKey = useMemo(
+    () => peerHosts.map((h) => `${h.serverId}:${h.label}`).join("|"),
+    [peerHosts],
+  );
 
   useEffect(() => {
     if (peerHosts.length === 0) {
+      setProbedDone(true);
+      return;
+    }
+    let cancelled = false;
+    setProbedDone(false);
+    void Promise.all(
+      peerHosts.map(async (peer) => {
+        const paths = await probePeerHostPaths(peer.serverId);
+        return [peer.serverId, paths] as const;
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, string[]> = {};
+      for (const [id, paths] of entries) {
+        next[id] = paths;
+      }
+      setPeerPaths(next);
+      setProbedDone(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [peerKey, peerHosts]);
+
+  const classified = useMemo(() => {
+    const candidates: PeerHostCandidate[] = peerHosts.map((h) => ({
+      serverId: h.serverId,
+      label: h.label,
+      samplePaths: peerPaths[h.serverId] ?? [],
+    }));
+    return classifyLocalClientCandidates({ clientPlatform, peers: candidates });
+  }, [clientPlatform, peerHosts, peerPaths]);
+
+  const primaryPeer = classified.primary[0] ?? null;
+  const secondaryPeers = useMemo(() => {
+    if (!primaryPeer) return classified.others;
+    return [
+      ...classified.primary.slice(1),
+      ...classified.others,
+    ];
+  }, [classified.others, classified.primary, primaryPeer]);
+
+  useEffect(() => {
+    if (hosts.length > 0 && peerHosts.length === 0) {
+      setShowManual(true);
+    } else if (probedDone && !primaryPeer && peerHosts.length > 0) {
       setShowManual(true);
     }
-  }, [peerHosts.length]);
+  }, [hosts.length, peerHosts.length, primaryPeer, probedDone]);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (copyGitTimerRef.current) clearTimeout(copyGitTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
-    if (!polling && !installingServerId) return;
+    if (!installingServerId && !rechecking) return;
     const timer = setInterval(() => {
       setPulseBright((prev) => !prev);
     }, 800);
     return () => clearInterval(timer);
-  }, [installingServerId, polling]);
+  }, [installingServerId, rechecking]);
 
-  const handleCopyCmd = useCallback(async () => {
+  const handleCopyOfflineCmd = useCallback(async () => {
     try {
-      await copyText(MAC_INSTALL_CMD);
-      setCopied(true);
+      await copyText(offlineInstallCmd);
+      setCopiedOffline(true);
       toast.show(t("extModal.copiedCmd"), { variant: "success" });
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
+      copyTimerRef.current = setTimeout(() => setCopiedOffline(false), 1800);
+    } catch (err) {
+      toast.error(formatErrorMessage(err, t("forwards.copyFailed")));
+    }
+  }, [offlineInstallCmd, t, toast]);
+
+  const handleCopyGitCmd = useCallback(async () => {
+    try {
+      await copyText(MAC_INSTALL_CMD);
+      setCopiedGit(true);
+      toast.show(t("extModal.copiedCmd"), { variant: "success" });
+      if (copyGitTimerRef.current) clearTimeout(copyGitTimerRef.current);
+      copyGitTimerRef.current = setTimeout(() => setCopiedGit(false), 1800);
     } catch (err) {
       toast.error(formatErrorMessage(err, t("forwards.copyFailed")));
     }
   }, [t, toast]);
 
+  const handleDownloadOffline = useCallback(async () => {
+    setDownloading(true);
+    try {
+      const bundle = await fetchSelfBundle({});
+      const savedName = downloadBundleArchive(bundle);
+      toast.show(t("extModal.downloadedBundle").replace("{file}", savedName), {
+        variant: "success",
+      });
+    } catch (err) {
+      toast.error(`${t("extModal.downloadFailed")}: ${formatErrorMessage(err)}`);
+    } finally {
+      setDownloading(false);
+    }
+  }, [fetchSelfBundle, t, toast]);
+
+  const handleManualRecheck = useCallback(async () => {
+    setRechecking(true);
+    try {
+      const found = await discoverLocalControllerQuick(600);
+      if (found) {
+        toast.show(t("extModal.recheckFound"), { variant: "success" });
+        await onDetectedLocalController?.(found);
+        onInstalledComplete?.();
+      } else {
+        toast.show(t("extModal.recheckNotFound"), { variant: "warning" });
+      }
+    } catch (err) {
+      toast.error(formatErrorMessage(err));
+    } finally {
+      setRechecking(false);
+    }
+  }, [onDetectedLocalController, onInstalledComplete, t, toast]);
+
   const handleOneClickInstall = useCallback(
-    async (serverId: string, label: string) => {
+    async (serverId: string, label: string, isPrimaryLocal: boolean) => {
       setInstallingServerId(serverId);
       setInstallStage("bundling");
+      setInstallError(null);
+      setInstallLogs([]);
+      setShowLogs(false);
       try {
         await installPortalToPeerHost({
           targetServerId: serverId,
           fetchBundle: () => fetchSelfBundle({}),
           onStage: (stage) => setInstallStage(stage),
+          onLog: (lines) => setInstallLogs(lines),
         });
 
-        setInstallStage("waiting");
-        let found: { port: number; state: PortalFullState } | null = null;
-        for (let i = 0; i < 10; i++) {
-          found = await discoverLocalControllerQuick(500);
-          if (found) break;
-          await new Promise((r) => setTimeout(r, 500));
-        }
+        if (preferOpenBrowser && isPrimaryLocal) {
+          setInstallStage("waiting");
+          let found: { port: number; state: PortalFullState } | null = null;
+          for (let i = 0; i < 12; i++) {
+            found = await discoverLocalControllerQuick(500);
+            if (found) break;
+            await new Promise((r) => setTimeout(r, 500));
+          }
 
-        if (found) {
-          await onDetectedLocalController?.(found);
-          onInstalledComplete?.();
+          if (found) {
+            await onDetectedLocalController?.(found);
+            onInstalledComplete?.();
+          } else {
+            toast.show(t("oneClick.installedToast").replace("{host}", label), {
+              variant: "success",
+            });
+          }
         } else {
           toast.show(t("oneClick.installedToast").replace("{host}", label), {
             variant: "success",
           });
         }
       } catch (err) {
-        toast.error(
-          `${t("oneClick.installFailed")}: ${formatErrorMessage(err, "unknown error")}`,
-        );
+        const msg = formatErrorMessage(err, "unknown error");
+        if (err instanceof PeerInstallError && err.logs.length > 0) {
+          setInstallLogs(err.logs);
+        }
+        setInstallError(msg);
+        setShowLogs(true);
+        toast.error(`${t("oneClick.installFailed")}: ${msg}`);
       } finally {
         setInstallingServerId(null);
         setInstallStage(null);
       }
     },
-    [fetchSelfBundle, onDetectedLocalController, onInstalledComplete, t, toast],
+    [fetchSelfBundle, onDetectedLocalController, onInstalledComplete, preferOpenBrowser, t, toast],
   );
 
   const activePeer = peerHosts.find((h) => h.serverId === installingServerId) ?? null;
@@ -317,28 +609,70 @@ function MacInstallGuideCard({
           <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "700" }}>
             {t("oneClick.sectionTitle")}
           </Text>
-          <View style={{ gap: 6 }}>
-            {peerHosts.map((peer) => {
-              const isBusy = installingServerId === peer.serverId;
-              const btnTemplate = preferOpenBrowser
-                ? t("oneClick.installAndOpen")
-                : t("oneClick.installToPeer");
-              return (
-                <ModalButton
-                  key={peer.serverId}
-                  label={
-                    isBusy && installStage
-                      ? formatPeerStage(t, installStage, peer.label)
-                      : btnTemplate.replace("{host}", peer.label)
-                  }
-                  disabled={Boolean(installingServerId)}
-                  onPress={() => void handleOneClickInstall(peer.serverId, peer.label)}
-                  colors={colors}
-                  primary
-                />
-              );
-            })}
-          </View>
+
+          {!probedDone ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Icon name="Loader" size={12} color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                {t("oneClick.detectingHost")}
+              </Text>
+            </View>
+          ) : primaryPeer ? (
+            <ModalButton
+              label={
+                installingServerId === primaryPeer.serverId && installStage
+                  ? formatPeerStage(t, installStage, primaryPeer.label)
+                  : (preferOpenBrowser
+                      ? t("oneClick.installAndOpen")
+                      : t("oneClick.installToPeer")
+                    ).replace("{host}", primaryPeer.label)
+              }
+              disabled={Boolean(installingServerId)}
+              onPress={() => void handleOneClickInstall(primaryPeer.serverId, primaryPeer.label, true)}
+              colors={colors}
+              primary
+            />
+          ) : (
+            <Text style={{ color: colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
+              {t("oneClick.noLocalHostHint")}
+            </Text>
+          )}
+
+          {secondaryPeers.length > 0 && probedDone ? (
+            <View style={{ gap: 6 }}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setShowOtherHosts((v) => !v)}
+                style={{ alignSelf: "flex-start", ...({ cursor: "pointer" } as ViewStyle) }}
+              >
+                <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                  {t("oneClick.switchHostToggle")} {showOtherHosts ? "▾" : "▸"}
+                </Text>
+              </Pressable>
+              {showOtherHosts ? (
+                <View style={{ gap: 6 }}>
+                  {secondaryPeers.map((peer) => {
+                    const isBusy = installingServerId === peer.serverId;
+                    return (
+                      <ModalButton
+                        key={peer.serverId}
+                        label={
+                          isBusy && installStage
+                            ? formatPeerStage(t, installStage, peer.label)
+                            : t("oneClick.installToPeer").replace("{host}", peer.label)
+                        }
+                        disabled={Boolean(installingServerId)}
+                        onPress={() => void handleOneClickInstall(peer.serverId, peer.label, false)}
+                        colors={colors}
+                        subtle
+                      />
+                    );
+                  })}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
           {activePeer && installStage ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <View
@@ -355,6 +689,14 @@ function MacInstallGuideCard({
               </Text>
             </View>
           ) : null}
+
+          <InstallLogViewer
+            colors={colors}
+            logs={installLogs}
+            error={installError}
+            expanded={showLogs}
+            onToggleExpanded={() => setShowLogs((v) => !v)}
+          />
         </View>
       ) : null}
 
@@ -372,24 +714,34 @@ function MacInstallGuideCard({
 
       {showManual ? (
         <View style={{ gap: 8 }}>
-          <View style={{ gap: 6 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Icon name="Settings" size={14} color={colors.accent} />
-              <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
-                {t("extModal.guiStep1")}
-              </Text>
-            </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Icon name="Laptop" size={14} color={colors.accent} />
-              <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
-                {t("extModal.guiStep2")}
-              </Text>
-            </View>
+          <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>
+            {t("extModal.offlineTitle")}
+          </Text>
+
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <ModalButton
+              label={
+                downloading
+                  ? t("extModal.downloadingBundle")
+                  : t("extModal.downloadBundle").replace("{file}", offlineFilename)
+              }
+              disabled={downloading}
+              onPress={() => void handleDownloadOffline()}
+              colors={colors}
+              primary={!primaryPeer}
+            />
+            <ModalButton
+              label={rechecking ? t("extModal.rechecking") : t("extModal.recheckBtn")}
+              disabled={rechecking}
+              onPress={() => void handleManualRecheck()}
+              colors={colors}
+              subtle
+            />
           </View>
 
           <View style={{ gap: 4 }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
-              {t("extModal.cliLabel")}
+              {t("extModal.offlineCmdLabel")}
             </Text>
             <View
               style={{
@@ -408,10 +760,50 @@ function MacInstallGuideCard({
             >
               <Text
                 selectable
-                numberOfLines={1}
                 style={{
                   color: colors.foreground,
-                  fontSize: 11,
+                  fontSize: 10.5,
+                  fontFamily: "monospace",
+                  flex: 1,
+                  lineHeight: 15,
+                }}
+              >
+                {offlineInstallCmd}
+              </Text>
+              <ModalButton
+                label={copiedOffline ? t("extModal.copiedCmd") : t("extModal.copyCmd")}
+                onPress={() => void handleCopyOfflineCmd()}
+                colors={colors}
+                subtle
+              />
+            </View>
+          </View>
+
+          <View style={{ gap: 3 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: 10.5 }}>
+              {t("extModal.gitNoteLabel")}
+            </Text>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                backgroundColor: colors.surface0,
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: 6,
+                paddingLeft: 10,
+                paddingRight: 6,
+                paddingVertical: 4,
+              }}
+            >
+              <Text
+                selectable
+                numberOfLines={1}
+                style={{
+                  color: colors.foregroundMuted,
+                  fontSize: 10.5,
                   fontFamily: "monospace",
                   flex: 1,
                 }}
@@ -419,30 +811,30 @@ function MacInstallGuideCard({
                 {MAC_INSTALL_CMD}
               </Text>
               <ModalButton
-                label={copied ? t("extModal.copiedCmd") : t("extModal.copyCmd")}
-                onPress={() => void handleCopyCmd()}
+                label={copiedGit ? t("extModal.copiedCmd") : t("extModal.copyCmd")}
+                onPress={() => void handleCopyGitCmd()}
                 colors={colors}
                 subtle
               />
             </View>
           </View>
-        </View>
-      ) : null}
 
-      {polling && !installingServerId ? (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <View
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: 4,
-              backgroundColor: colors.accent,
-              opacity: pulseBright ? 1 : 0.35,
-            }}
-          />
-          <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
-            {t("extModal.pollingHint")}
-          </Text>
+          {rechecking ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <View
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: 4,
+                  backgroundColor: colors.accent,
+                  opacity: pulseBright ? 1 : 0.35,
+                }}
+              />
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                {t("extModal.pollingHint")}
+              </Text>
+            </View>
+          ) : null}
         </View>
       ) : null}
     </View>

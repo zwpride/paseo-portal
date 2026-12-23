@@ -86,6 +86,9 @@ export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteL
         format: "esm",
         platform: "neutral",
         target: "es2020",
+        minifyWhitespace: true,
+        minifySyntax: true,
+        keepNames: true,
         write: false,
         logLevel: "silent",
         external: [
@@ -104,6 +107,9 @@ export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteL
         format: "esm",
         platform: "node",
         target: "node20",
+        minifyWhitespace: true,
+        minifySyntax: true,
+        keepNames: true,
         write: false,
         logLevel: "silent",
         external: [
@@ -123,7 +129,7 @@ export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteL
     if (existsSync(iconSrc)) {
       cpSync(iconSrc, join(stagingDir, "assets", "icon.png"));
     }
-    for (const docFile of ["OVERVIEW.md", "OVERVIEW.zh-CN.md", "README.md", "LICENSE", "NOTICE"]) {
+    for (const docFile of ["OVERVIEW.md", "OVERVIEW.zh-CN.md", "LICENSE", "NOTICE"]) {
       const src = join(root, docFile);
       if (existsSync(src)) {
         cpSync(src, join(stagingDir, docFile));
