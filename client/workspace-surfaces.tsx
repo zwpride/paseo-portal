@@ -681,6 +681,7 @@ export function HeaderPortsPopover(props: PluginButtonContentProps) {
         }}
         target={extTarget}
         hostLabel={state?.hostLabel || host.label}
+        currentHostId={host.id}
         tailscaleIp={state?.tailscaleIp ?? null}
         theme={theme}
         onDetectedLocalController={handleDetectedLocalController}
@@ -1079,6 +1080,7 @@ function ChatFooterInner({
         }}
         target={extTarget}
         hostLabel={state?.hostLabel || host.label}
+        currentHostId={host.id}
         tailscaleIp={state?.tailscaleIp ?? null}
         theme={theme}
         onDetectedLocalController={handleDetectedLocalController}

@@ -4,7 +4,7 @@
 
 只需在 **远端 Linux 主机安装一次**，无需在 Mac 重复安装、无需配对码、无需 SSH 或公网端口。自动发现远端监听中的看板/服务并探测网页 `<title>` 与 HTTP 状态码，在 **`https://app.paseo.sh`**、**Paseo Desktop** 和 **移动端** 里直接打开 **增强型内置浏览器**（支持实时 HTTP / SSE / 双向 WebSocket、多标签页、视口切换、与 Agent 对话分屏并排，以及可折叠 `Console / Network` 调试台与一键复制诊断日志）。
 
-- **版本**：`1.2.0`（要求 Paseo `>=0.22.0`，Node.js `>=22`）
+- **版本**：`1.3.0`（要求 Paseo `>=0.22.0`，Node.js `>=22`）
 - **开源协议**：[Apache-2.0](LICENSE) · `Copyright 2026 zwpride`（独立洁净室实现，详见 [NOTICE](NOTICE)）
 - **更新日志**：[CHANGELOG.md](CHANGELOG.md)
 - **文档导航**：[架构设计](docs/ARCHITECTURE.md) · [安装与运维](docs/INSTALL_AND_OPERATIONS.md) · [应用兼容性](docs/APP_COMPATIBILITY.md) · [验收与基准报告](docs/ACCEPTANCE_REPORT.md)
@@ -128,15 +128,19 @@ npm run typecheck
 npm run check:bundles
 npm test                       # 含增强 Web 预览 RPC 桥、安全、多通道与 UI 交互测试
 npm pack --dry-run             # 检查发布包文件清单
+npm run build:self-bundle      # 生成预打包零依赖一键互装包 (assets/self-install.tar.gz)
 npm run demo:generate          # 生成示例实验数据
 PORT=18000 npm run demo:start  # 启动示例相对路径实验看板
+npm run showcase:start         # 启动 3 个交互示例页 (:18081 LLM SSE / :18082 粒子沙盒 / :18083 WS 测速)
 ```
 
 ---
 
 ## English Summary
 
-**Paseo Portal v1.2.0** is a **single-install**, zero-config Enhanced Paseo Web Viewer and VS Code-style `PORTS` plugin for [Paseo](https://paseo.sh) (`>=0.22.0`).
+**Paseo Portal v1.3.0** is a **single-install**, zero-config Enhanced Paseo Web Viewer and VS Code-style `PORTS` plugin for [Paseo](https://paseo.sh) (`>=0.22.0`), with **bidirectional 1-click peer host auto-install (`Mac ↔ Linux`)**.
+
+- **One-click bidirectional install (zero npm / git / internet)**: Ships a pre-bundled zero-`node_modules` `assets/self-install.tar.gz` (`portal.self.bundle` RPC) deployed over Paseo's native `terminals` API — click **`⚡ Install to <host>`** in either direction (`Linux → Mac` from the External Browser modal, or `Mac → Linux` from the Portal screen).
 
 - **Install once, works everywhere**: Install `paseo-portal` once on your remote host (`paseo plugin install git:zwpride/paseo-portal`) and open loopback web apps directly inside Paseo Web (`app.paseo.sh`), Desktop, and Mobile, with a quiet top-right Mode Status Pill (`In-App Preview Mode` / `Local Forwarding Ready`).
 - **Workspace Header, Per-Port Tabs & Chat Footer**: Grouped `Ports` header popover (`Current workspace` / `Other running services`), independent per-port split preview tabs, and a dismissible chat footer bar when a new service starts.

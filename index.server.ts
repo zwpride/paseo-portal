@@ -248,6 +248,11 @@ export default function contribute(server: PluginServerContext) {
     return { ok: service.closeWebWs(input) };
   });
 
+  server.handle(Rpc.getSelfInstallBundle, async () => {
+    await ready;
+    return service.getSelfInstallBundle();
+  });
+
   return async () => {
     stopDiscoverySync();
     for (const cleanup of hookCleanups) {

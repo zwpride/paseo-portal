@@ -1,5 +1,6 @@
 import { build } from "esbuild";
 import { resolve } from "node:path";
+import { buildSelfInstallBundle } from "./build-self-bundle.js";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -83,6 +84,11 @@ async function main() {
 
   console.log(
     `Bundle check passed: client=${clientResult.outputFiles[0].contents.byteLength}B, server=${serverResult.outputFiles[0].contents.byteLength}B`,
+  );
+
+  const selfBundle = await buildSelfInstallBundle();
+  console.log(
+    `Self-install bundle check passed: ${(selfBundle.byteLength / 1024).toFixed(1)} KB (${selfBundle.outPath})`,
   );
 }
 

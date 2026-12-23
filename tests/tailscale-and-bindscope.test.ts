@@ -340,7 +340,7 @@ describe("Portal v1.2.0 schemas and PortalService fields", () => {
     });
 
     const state = service.getState();
-    expect(state.version).toBe("1.2.0");
+    expect(state.version).toBe("1.3.0");
     expect("tailscaleIp" in state).toBe(true);
     expect(state.tailscaleIp === null || typeof state.tailscaleIp === "string").toBe(true);
 

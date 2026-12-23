@@ -10,6 +10,7 @@ import {
   PortalFullStateSchema,
   PortSchema,
   PortVisibilitySchema,
+  SelfInstallBundleSchema,
   UpdatePortalSettingsInputSchema,
   WebOpenPageInputSchema,
   WebPageSnapshotSchema,
@@ -328,4 +329,10 @@ export const webWsClose = defineRpc({
   output: z.object({
     ok: z.boolean(),
   }),
+});
+
+export const getSelfInstallBundle = defineRpc({
+  name: "portal.self.bundle",
+  input: z.object({}),
+  output: SelfInstallBundleSchema,
 });

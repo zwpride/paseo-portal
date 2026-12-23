@@ -1,6 +1,6 @@
 {
   "name": "paseo-portal",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Single-install Enhanced Paseo Web Viewer & VS Code-style Ports panel: RPC HTTP/SSE/WebSocket bridge, Console/Network DevTools, split preview next to Agent chat, plus optional local port forwarding.",
   "files": [
     "paseo-plugin.json",
@@ -47,11 +47,13 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "check:bundles": "tsx scripts/check-bundles.ts",
+    "build:self-bundle": "tsx scripts/build-self-bundle.ts",
     "test": "vitest run --maxWorkers=1",
     "test:file": "vitest run --maxWorkers=1",
     "generate:icon": "node scripts/generate-icon.mjs",
     "demo:generate": "tsx examples/experiment-dashboard/generate-data.ts",
     "demo:start": "tsx examples/experiment-dashboard/server.ts",
+    "showcase:start": "tsx examples/showcase-suite/server.ts",
     "verify:real-relay": "tsx scripts/verify-real-relay.ts",
     "benchmark": "tsx scripts/benchmark.ts",
     "benchmark:soak": "tsx scripts/soak-test.ts",

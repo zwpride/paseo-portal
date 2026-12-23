@@ -19,6 +19,7 @@ import {
   type PortalFullState,
   type PortalHostSettings,
   type PortVisibility,
+  type SelfInstallBundle,
   type StaticPreviewSummary,
   type WebPageSnapshot,
   type WebProxyFetchInput,
@@ -42,6 +43,7 @@ import { PortalRemoteNode } from "./remote-node.js";
 import { SafeLogger, defaultLogger } from "./redact.js";
 import { normalizeRelayEndpoint } from "./relay-url.js";
 import { SafeStaticServer } from "./safe-static.js";
+import { loadSelfInstallBundle } from "./self-bundle.js";
 import { PortalWebViewerService } from "./web-viewer.js";
 import {
   createRemoteIdentity,
@@ -53,7 +55,7 @@ import {
   type PortalStorage,
 } from "./storage.js";
 
-const PLUGIN_VERSION = "1.2.0";
+const PLUGIN_VERSION = "1.3.0";
 
 export interface PortalServiceOptions {
   storage?: PortalStorage;
@@ -1223,6 +1225,10 @@ export class PortalService {
 
   closeWebWs(input: WebWsCloseInput): boolean {
     return this.#webViewer.closeWs(input);
+  }
+
+  getSelfInstallBundle(): SelfInstallBundle {
+    return loadSelfInstallBundle(PLUGIN_VERSION);
   }
 
   getForwardAccessTokenForTesting(forwardId: string): string | null {

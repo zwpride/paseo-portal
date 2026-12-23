@@ -39,6 +39,7 @@ import {
   type ExternalBrowserTarget,
 } from "./external-browser-modal.js";
 import { messages } from "./messages.js";
+import { installPortalToPeerHost, type PeerInstallStage } from "./peer-installer.js";
 import {
   LOCAL_HOST_SELECTOR,
   buildDetectedItems,
@@ -288,6 +289,7 @@ export function PortalPortsView({
 
   const getState = useRpc(Rpc.getPortalState);
   const getBundle = useRpc(Rpc.getAutoConnectBundle);
+  const fetchSelfBundle = useRpc(Rpc.getSelfInstallBundle);
   const syncBundles = useRpc(Rpc.syncRemoteBundle);
   const scanPorts = useRpc(Rpc.scanListeningPorts);
   const updateSettingsRpc = useRpc(Rpc.updatePortalSettings);
@@ -333,6 +335,9 @@ export function PortalPortsView({
     workspaceId?: string;
   } | null>(null);
   const [modeModalOpen, setModeModalOpen] = useState(false);
+  const [missingPortalPeers, setMissingPortalPeers] = useState<Array<{ serverId: string; label: string }>>([]);
+  const [peerInstallState, setPeerInstallState] = useState<{ serverId: string; stage: PeerInstallStage } | null>(null);
+  const [peerScanNonce, setPeerScanNonce] = useState(0);
 
   const seenPortsRef = useRef<Set<string> | null>(null);
   const lastAppliedRevisionRef = useRef<number | undefined>(undefined);
@@ -476,17 +481,20 @@ export function PortalPortsView({
     };
   }, [getBundle, hostState?.detectedPorts, hostState?.directPort, isLocalHostView, localCtrl?.port]);
 
-  // Case B: viewing local host (e.g. `Portal · Mac`) -> auto-discover online peers + cache workspace IDs for Built-in Web
+  // Auto-discover online peer hosts (sync Portal bundles on local host + track peers missing Portal for reverse 1-click install)
   useEffect(() => {
-    if (!isLocalHostView) return;
     let cancelled = false;
     const discoverPeers = async () => {
       const onlinePeers = hosts.filter(
         (h) => h.status === "online" && h.serverId !== host.id && h.serverId !== hostState?.paseoServerId,
       );
-      if (onlinePeers.length === 0) return;
+      if (onlinePeers.length === 0) {
+        if (!cancelled) setMissingPortalPeers([]);
+        return;
+      }
       const bundles: AutoConnectBundle[] = [];
       const wsMap: Record<string, WorkspaceIndex> = {};
+      const missing: Array<{ serverId: string; label: string }> = [];
       for (const peer of onlinePeers) {
         try {
           const client = getPaseoClient(peer.serverId);
@@ -495,26 +503,39 @@ export function PortalPortsView({
           if (idx) {
             wsMap[peer.serverId] = idx;
           }
+          let foundBundle = false;
           for (const ws of list.entries) {
             const raw = ws.metadata?.[PORTAL_AUTO_DISCOVERY_METADATA_KEY];
             const parsed = AutoConnectBundleSchema.safeParse(raw);
             if (parsed.success) {
               bundles.push(parsed.data);
+              foundBundle = true;
               break;
             }
           }
+          if (!foundBundle) {
+            const alreadyPaired = (controllerState?.pairedHosts ?? []).some(
+              (ph) => ph.paseoServerId === peer.serverId,
+            );
+            if (!alreadyPaired) {
+              missing.push({ serverId: peer.serverId, label: peer.label });
+            }
+          }
         } catch {
-          // Peer offline or Portal not installed there.
+          // Peer offline or inaccessible.
         }
       }
       if (!cancelled) {
-        setPeerWorkspaces(wsMap);
-        if (bundles.length > 0) {
-          try {
-            const res = await syncBundles({ bundles });
-            if (!cancelled) setHostState(res.state);
-          } catch {
-            // Ignore transient sync failures.
+        setMissingPortalPeers(missing);
+        if (isLocalHostView) {
+          setPeerWorkspaces(wsMap);
+          if (bundles.length > 0) {
+            try {
+              const res = await syncBundles({ bundles });
+              if (!cancelled) setHostState(res.state);
+            } catch {
+              // Ignore transient sync failures.
+            }
           }
         }
       }
@@ -523,7 +544,30 @@ export function PortalPortsView({
     return () => {
       cancelled = true;
     };
-  }, [host.id, hostState?.paseoServerId, hosts, isLocalHostView, syncBundles]);
+  }, [controllerState?.pairedHosts, host.id, hostState?.paseoServerId, hosts, isLocalHostView, peerScanNonce, syncBundles]);
+
+  const handleInstallToUnconfiguredPeer = useCallback(
+    async (peer: { serverId: string; label: string }) => {
+      setPeerInstallState({ serverId: peer.serverId, stage: "bundling" });
+      try {
+        await installPortalToPeerHost({
+          targetServerId: peer.serverId,
+          fetchBundle: () => fetchSelfBundle({}),
+          onStage: (stage) => setPeerInstallState({ serverId: peer.serverId, stage }),
+        });
+        toast.show(t("oneClick.installedToast").replace("{host}", peer.label), {
+          variant: "success",
+        });
+        setMissingPortalPeers((prev) => prev.filter((p) => p.serverId !== peer.serverId));
+        setPeerScanNonce((n) => n + 1);
+      } catch (err) {
+        toast.error(`${t("oneClick.installFailed")}: ${formatErrorMessage(err)}`);
+      } finally {
+        setPeerInstallState(null);
+      }
+    },
+    [fetchSelfBundle, t, toast],
+  );
 
   useEffect(() => {
     if (!controllerState) return;
@@ -1433,6 +1477,7 @@ export function PortalPortsView({
         }}
         target={extModalTarget}
         hostLabel={host.label}
+        currentHostId={host.id}
         tailscaleIp={hostTailscaleIp}
         theme={theme}
         onDetectedLocalController={handleExtModalDetected}
@@ -1448,6 +1493,7 @@ export function PortalPortsView({
         onOpenChange={setModeModalOpen}
         connected={canForwardExternally}
         hostLabel={isLocalHostView && currentPairedHost ? currentPairedHost.label : host.label}
+        currentHostId={host.id}
         localLabel={
           isLocalHostView
             ? (hostState?.hostLabel ?? host.label)
@@ -1614,6 +1660,43 @@ export function PortalPortsView({
             />
           </View>
         </View>
+
+        {/* Reverse 1-click install bar for connected online hosts without Portal */}
+        {missingPortalPeers.length > 0 ? (
+          <View style={[styles.card, { borderColor: colors.accent }]}>
+            <View style={{ gap: 2 }}>
+              <Text style={styles.sectionTitle}>{t("oneClick.unconfiguredTitle")}</Text>
+              <Text style={styles.muted}>{t("oneClick.unconfiguredHint")}</Text>
+            </View>
+            <View style={styles.row}>
+              {missingPortalPeers.map((peer) => {
+                const isInstalling = peerInstallState?.serverId === peer.serverId;
+                const stageLabel = isInstalling
+                  ? peerInstallState.stage === "bundling"
+                    ? t("oneClick.stageBundling")
+                    : peerInstallState.stage === "connecting"
+                      ? t("oneClick.stageConnecting").replace("{host}", peer.label)
+                      : peerInstallState.stage === "transferring"
+                        ? t("oneClick.stageTransferring").replace("{host}", peer.label)
+                        : t("oneClick.stageActivating").replace("{host}", peer.label)
+                  : undefined;
+                return (
+                  <ActionButton
+                    key={peer.serverId}
+                    label={t("oneClick.installToPeer").replace("{host}", peer.label)}
+                    loading={isInstalling}
+                    loadingLabel={stageLabel}
+                    disabled={Boolean(peerInstallState)}
+                    primary
+                    subtle
+                    onPress={() => void handleInstallToUnconfiguredPeer(peer)}
+                    colors={colors}
+                  />
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
 
         {/* Quick open bar */}
         <View style={styles.card}>

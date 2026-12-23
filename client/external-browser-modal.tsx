@@ -1,9 +1,17 @@
-import { openExternalUrl, useTranslation, type PluginSurfaceProps } from "@getpaseo/plugin/client";
+import {
+  openExternalUrl,
+  useHosts,
+  useRpc,
+  useTranslation,
+  type PluginSurfaceProps,
+} from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
+import * as Rpc from "../shared/rpc.js";
 import type { PortalFullState } from "../shared/types.js";
 import { messages } from "./messages.js";
+import { installPortalToPeerHost, type PeerInstallStage } from "./peer-installer.js";
 import {
   MAC_INSTALL_CMD,
   formatErrorMessage,
@@ -75,6 +83,7 @@ export interface ExternalBrowserModalProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly target: ExternalBrowserTarget | null;
   readonly hostLabel: string;
+  readonly currentHostId?: string;
   readonly tailscaleIp?: string | null;
   readonly theme: PluginSurfaceProps["theme"];
   readonly onDetectedLocalController?: (found: { port: number; state: PortalFullState }) => void | Promise<void>;
@@ -87,6 +96,7 @@ export interface ConnectionModeModalProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly connected: boolean;
   readonly hostLabel: string;
+  readonly currentHostId?: string;
   readonly localLabel?: string | null;
   readonly activeTransportLabel?: string | null;
   readonly tailscaleIp?: string | null;
@@ -100,16 +110,19 @@ function ModalButton({
   colors,
   primary,
   subtle,
+  disabled,
 }: {
   label: string;
   onPress: () => void;
   colors: PluginSurfaceProps["theme"]["colors"];
   primary?: boolean;
   subtle?: boolean;
+  disabled?: boolean;
 }): JSX.Element {
   return (
     <Pressable
       accessibilityRole="button"
+      disabled={disabled}
       onPress={onPress}
       style={(pressState) => {
         const { pressed, hovered } = pressState as { pressed: boolean; hovered?: boolean };
@@ -118,11 +131,11 @@ function ModalButton({
           paddingVertical: subtle ? 5 : 7,
           borderRadius: 6,
           borderWidth: 1,
-          borderColor: primary ? colors.accent : hovered ? colors.accent : colors.border,
+          borderColor: primary ? colors.accent : hovered && !disabled ? colors.accent : colors.border,
           backgroundColor: primary ? colors.accent : subtle ? colors.surface1 : colors.surface2,
-          opacity: pressed ? 0.72 : hovered ? 0.92 : 1,
-          transform: [{ scale: pressed ? 0.98 : 1 }],
-          ...({ cursor: "pointer" } as ViewStyle),
+          opacity: disabled ? 0.55 : pressed ? 0.72 : hovered ? 0.92 : 1,
+          transform: [{ scale: pressed && !disabled ? 0.98 : 1 }],
+          ...({ cursor: disabled ? "default" : "pointer" } as ViewStyle),
         };
       }}
     >
@@ -139,20 +152,81 @@ function ModalButton({
   );
 }
 
+function formatPeerStage(
+  t: (
+    key:
+      | "oneClick.stageBundling"
+      | "oneClick.stageConnecting"
+      | "oneClick.stageTransferring"
+      | "oneClick.stageActivating"
+      | "oneClick.stageWaiting"
+      | "oneClick.installedToast",
+  ) => string,
+  stage: PeerInstallStage | "waiting",
+  hostName: string,
+): string {
+  switch (stage) {
+    case "bundling":
+      return t("oneClick.stageBundling");
+    case "connecting":
+      return t("oneClick.stageConnecting").replace("{host}", hostName);
+    case "transferring":
+      return t("oneClick.stageTransferring").replace("{host}", hostName);
+    case "activating":
+      return t("oneClick.stageActivating").replace("{host}", hostName);
+    case "waiting":
+      return t("oneClick.stageWaiting").replace("{host}", hostName);
+    case "done":
+      return t("oneClick.installedToast").replace("{host}", hostName);
+  }
+}
+
 function MacInstallGuideCard({
   colors,
   polling,
   heading,
+  currentHostId,
+  hostLabel,
+  preferOpenBrowser,
+  onDetectedLocalController,
+  onInstalledComplete,
 }: {
   colors: PluginSurfaceProps["theme"]["colors"];
   polling: boolean;
   heading?: string;
+  currentHostId?: string;
+  hostLabel?: string;
+  preferOpenBrowser?: boolean;
+  onDetectedLocalController?: (found: { port: number; state: PortalFullState }) => void | Promise<void>;
+  onInstalledComplete?: () => void;
 }): JSX.Element {
   const { t } = useTranslation(messages);
   const toast = useToast();
+  const hosts = useHosts();
+  const fetchSelfBundle = useRpc(Rpc.getSelfInstallBundle);
   const [copied, setCopied] = useState(false);
   const [pulseBright, setPulseBright] = useState(true);
+  const [installingServerId, setInstallingServerId] = useState<string | null>(null);
+  const [installStage, setInstallStage] = useState<PeerInstallStage | "waiting" | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const peerHosts = useMemo(
+    () =>
+      hosts.filter((h) => {
+        if (h.status !== "online") return false;
+        if (currentHostId) return h.serverId !== currentHostId;
+        if (hostLabel) return h.label !== hostLabel;
+        return true;
+      }),
+    [currentHostId, hostLabel, hosts],
+  );
+  const [showManual, setShowManual] = useState(peerHosts.length === 0);
+
+  useEffect(() => {
+    if (peerHosts.length === 0) {
+      setShowManual(true);
+    }
+  }, [peerHosts.length]);
 
   useEffect(() => {
     return () => {
@@ -161,12 +235,12 @@ function MacInstallGuideCard({
   }, []);
 
   useEffect(() => {
-    if (!polling) return;
+    if (!polling && !installingServerId) return;
     const timer = setInterval(() => {
       setPulseBright((prev) => !prev);
     }, 800);
     return () => clearInterval(timer);
-  }, [polling]);
+  }, [installingServerId, polling]);
 
   const handleCopyCmd = useCallback(async () => {
     try {
@@ -179,6 +253,47 @@ function MacInstallGuideCard({
       toast.error(formatErrorMessage(err, t("forwards.copyFailed")));
     }
   }, [t, toast]);
+
+  const handleOneClickInstall = useCallback(
+    async (serverId: string, label: string) => {
+      setInstallingServerId(serverId);
+      setInstallStage("bundling");
+      try {
+        await installPortalToPeerHost({
+          targetServerId: serverId,
+          fetchBundle: () => fetchSelfBundle({}),
+          onStage: (stage) => setInstallStage(stage),
+        });
+
+        setInstallStage("waiting");
+        let found: { port: number; state: PortalFullState } | null = null;
+        for (let i = 0; i < 10; i++) {
+          found = await discoverLocalControllerQuick(500);
+          if (found) break;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+
+        if (found) {
+          await onDetectedLocalController?.(found);
+          onInstalledComplete?.();
+        } else {
+          toast.show(t("oneClick.installedToast").replace("{host}", label), {
+            variant: "success",
+          });
+        }
+      } catch (err) {
+        toast.error(
+          `${t("oneClick.installFailed")}: ${formatErrorMessage(err, "unknown error")}`,
+        );
+      } finally {
+        setInstallingServerId(null);
+        setInstallStage(null);
+      }
+    },
+    [fetchSelfBundle, onDetectedLocalController, onInstalledComplete, t, toast],
+  );
+
+  const activePeer = peerHosts.find((h) => h.serverId === installingServerId) ?? null;
 
   return (
     <View
@@ -197,62 +312,124 @@ function MacInstallGuideCard({
         </Text>
       ) : null}
 
-      <View style={{ gap: 6 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Icon name="Settings" size={14} color={colors.accent} />
-          <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
-            {t("extModal.guiStep1")}
+      {peerHosts.length > 0 ? (
+        <View style={{ gap: 8 }}>
+          <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "700" }}>
+            {t("oneClick.sectionTitle")}
           </Text>
+          <View style={{ gap: 6 }}>
+            {peerHosts.map((peer) => {
+              const isBusy = installingServerId === peer.serverId;
+              const btnTemplate = preferOpenBrowser
+                ? t("oneClick.installAndOpen")
+                : t("oneClick.installToPeer");
+              return (
+                <ModalButton
+                  key={peer.serverId}
+                  label={
+                    isBusy && installStage
+                      ? formatPeerStage(t, installStage, peer.label)
+                      : btnTemplate.replace("{host}", peer.label)
+                  }
+                  disabled={Boolean(installingServerId)}
+                  onPress={() => void handleOneClickInstall(peer.serverId, peer.label)}
+                  colors={colors}
+                  primary
+                />
+              );
+            })}
+          </View>
+          {activePeer && installStage ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <View
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: 4,
+                  backgroundColor: colors.accent,
+                  opacity: pulseBright ? 1 : 0.35,
+                }}
+              />
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                {formatPeerStage(t, installStage, activePeer.label)}
+              </Text>
+            </View>
+          ) : null}
         </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Icon name="Laptop" size={14} color={colors.accent} />
-          <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
-            {t("extModal.guiStep2")}
-          </Text>
-        </View>
-      </View>
+      ) : null}
 
-      <View style={{ gap: 4 }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
-          {t("extModal.cliLabel")}
-        </Text>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-            backgroundColor: colors.surface0,
-            borderWidth: 1,
-            borderColor: colors.border,
-            borderRadius: 6,
-            paddingLeft: 10,
-            paddingRight: 6,
-            paddingVertical: 6,
-          }}
+      {peerHosts.length > 0 ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setShowManual((v) => !v)}
+          style={{ alignSelf: "flex-start", ...({ cursor: "pointer" } as ViewStyle) }}
         >
-          <Text
-            selectable
-            numberOfLines={1}
-            style={{
-              color: colors.foreground,
-              fontSize: 11,
-              fontFamily: "monospace",
-              flex: 1,
-            }}
-          >
-            {MAC_INSTALL_CMD}
+          <Text style={{ color: colors.foregroundMuted, fontSize: 11, fontWeight: "600" }}>
+            {t("oneClick.manualToggle")} {showManual ? "▾" : "▸"}
           </Text>
-          <ModalButton
-            label={copied ? t("extModal.copiedCmd") : t("extModal.copyCmd")}
-            onPress={() => void handleCopyCmd()}
-            colors={colors}
-            subtle
-          />
-        </View>
-      </View>
+        </Pressable>
+      ) : null}
 
-      {polling ? (
+      {showManual ? (
+        <View style={{ gap: 8 }}>
+          <View style={{ gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Icon name="Settings" size={14} color={colors.accent} />
+              <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
+                {t("extModal.guiStep1")}
+              </Text>
+            </View>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Icon name="Laptop" size={14} color={colors.accent} />
+              <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "600", flex: 1 }}>
+                {t("extModal.guiStep2")}
+              </Text>
+            </View>
+          </View>
+
+          <View style={{ gap: 4 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+              {t("extModal.cliLabel")}
+            </Text>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                backgroundColor: colors.surface0,
+                borderWidth: 1,
+                borderColor: colors.border,
+                borderRadius: 6,
+                paddingLeft: 10,
+                paddingRight: 6,
+                paddingVertical: 6,
+              }}
+            >
+              <Text
+                selectable
+                numberOfLines={1}
+                style={{
+                  color: colors.foreground,
+                  fontSize: 11,
+                  fontFamily: "monospace",
+                  flex: 1,
+                }}
+              >
+                {MAC_INSTALL_CMD}
+              </Text>
+              <ModalButton
+                label={copied ? t("extModal.copiedCmd") : t("extModal.copyCmd")}
+                onPress={() => void handleCopyCmd()}
+                colors={colors}
+                subtle
+              />
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      {polling && !installingServerId ? (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <View
             style={{
@@ -326,6 +503,7 @@ export function ExternalBrowserModal({
   onOpenChange,
   target,
   hostLabel,
+  currentHostId,
   tailscaleIp,
   theme,
   onDetectedLocalController,
@@ -452,7 +630,15 @@ export function ExternalBrowserModal({
               </View>
             ) : null}
 
-            <MacInstallGuideCard colors={colors} polling={open} />
+            <MacInstallGuideCard
+              colors={colors}
+              polling={open}
+              currentHostId={currentHostId}
+              hostLabel={hostLabel}
+              preferOpenBrowser
+              onDetectedLocalController={onDetectedLocalController}
+              onInstalledComplete={() => onOpenChange(false)}
+            />
 
             <View
               style={{
@@ -540,6 +726,7 @@ export function ConnectionModeModal({
   onOpenChange,
   connected,
   hostLabel,
+  currentHostId,
   localLabel,
   activeTransportLabel,
   tailscaleIp,
@@ -614,6 +801,10 @@ export function ConnectionModeModal({
               colors={colors}
               polling={open && Boolean(onDetectedLocalController)}
               heading={t("modeModal.optionalMacTitle")}
+              currentHostId={currentHostId}
+              hostLabel={hostLabel}
+              onDetectedLocalController={onDetectedLocalController}
+              onInstalledComplete={() => onOpenChange(false)}
             />
           ) : null}
 

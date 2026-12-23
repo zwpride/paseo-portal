@@ -2,7 +2,10 @@
 
 Single-install Enhanced Paseo Web Viewer and VS Code-style `PORTS` panel for Paseo (`>=0.22.0`). Install once on your remote host to discover listening services and open live dashboards directly inside Paseo Web (`app.paseo.sh`), Desktop, and Mobile — no Mac plugin install, pairing code, or public port required.
 
-## Highlights (v1.2.0)
+## Highlights (v1.3.0)
+
+- **Bidirectional 1-click peer host install (`Mac ↔ Linux`)**: Pre-bundled zero-`node_modules` `assets/self-install.tar.gz` deployed directly over Paseo's native `terminals` API via `portal.self.bundle` — no `npm`, `git`, or internet required on the target host.
+- **Interactive showcase suite (`npm run showcase:start`)**: 3 ready-to-preview apps on `127.0.0.1:18081-18083` (LLM SSE streaming playground, 60FPS particle gravity canvas, WebSocket RTT oscilloscope & multi-page topology demo).
 
 - **Single-install UX with Mode Status Pill**: Works out of the box from a single installation on the remote host across Paseo Web, Desktop, and Mobile, with a quiet clickable pill (`In-App Preview Mode` / `Local Forwarding Ready`) displaying host, local controller, transport, and Tailscale details.
 - **Workspace Header Popover, Per-Port Tabs & Chat Footer**: Grouped `Ports` popover (`Current workspace` / `Other running services`), independent per-port split preview tabs, and a lightweight chat footer bar for newly detected services.
