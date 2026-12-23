@@ -45,3 +45,17 @@ When editing `OVERVIEW.md` or `OVERVIEW.zh-CN.md`, keep them compliant with Pase
 - Do not commit private hostnames, IP addresses, tokens, or local user paths in code, docs, tests, or screenshots.
 - Regenerate screenshots with `scripts/generate-screenshots.py` if you update UI layout or visual hierarchy.
 - Keep changes clean-room under the Apache-2.0 license (see [LICENSE](LICENSE) and [NOTICE](NOTICE)).
+
+---
+
+## 简体中文指南
+
+欢迎为 **Paseo Portal**（`0.4.0`）贡献代码、文档改进、框架兼容性反馈或 Bug 报告！
+
+1. **本地开发与热重载**：要求 Node.js `>= 22`、Paseo `>= 0.22.0` 与 `npm`。克隆后执行 `npm install`，修改代码后运行 `paseo plugin reload paseo-portal`。
+2. **提交 PR 前必跑校验**：
+   ```bash
+   npm run build:self-bundle && npm run typecheck && npm run check:bundles && npm test
+   ```
+3. **市场清单规范**：编辑 `OVERVIEW.md` / `OVERVIEW.zh-CN.md` 时不要写入安装命令（`paseo plugin add`、`paseo plugin install`、`npm install`、`npm i`、`npm run`）、版本号（`v0.x` / `v1.x`）、徽章、更新日志、营销词或破折号（`—`）。
+4. **PR 约定**：保持改动聚焦；同步更新 `client/locales/en.json` 与 `client/locales/zh-CN.json` 确保键集合完全一致；不要提交任何私有主机名、IP、令牌或本地路径；若修改了界面布局，请用 `scripts/generate-screenshots.py` 重新生成中英文截图；遵循 [Apache-2.0](LICENSE) 洁净室规范。

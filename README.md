@@ -1,141 +1,182 @@
+<div align="center">
+
 # Paseo Portal
 
-**单端安装、开箱即用：直接在 Paseo Web / Desktop / Mobile 内预览和调试远端回环 Web 服务，对齐 VS Code `PORTS` 体验，并严格遵循「一主机一视图」多主机隔离。**
+**English** | [简体中文](README.zh-CN.md)
 
-![Paseo Portal](assets/screenshot-zh-CN.png)
+**Single-install enhanced in-app web viewer and VS Code-style `PORTS` panel for [Paseo](https://paseo.sh).**
 
-- **当前版本**：`0.4.0`（要求 Paseo `>=0.22.0`，Node.js `>=22`）
-- **开源协议**：[Apache-2.0](LICENSE) · `Copyright 2026 zwpride`（详见 [NOTICE](NOTICE)）
-- **快速入口**：[更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [架构设计](docs/ARCHITECTURE.md) · [安装与运维](docs/INSTALL_AND_OPERATIONS.md) · [应用兼容性](docs/APP_COMPATIBILITY.md)
+Open, interact with, and debug remote loopback web apps directly inside Paseo Web, Desktop, and Mobile — with live HTTP, SSE, and WebSocket support, built-in DevTools, strict **1-host-1-view** isolation, and optional E2EE local port forwarding.
 
-## Quick Start (English)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![Paseo](https://img.shields.io/badge/Paseo-%3E%3D0.22.0-5B8DEF.svg)](https://paseo.sh)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org)
+[![Release](https://img.shields.io/badge/Release-v0.4.0-success.svg)](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.0)
 
-**Paseo Portal (`0.4.0`)** is a single-install enhanced in-app web viewer and VS Code-style `PORTS` panel for [Paseo](https://paseo.sh) (`>=0.22.0`, Node.js `>=22`). Install it once on your remote host to discover listening loopback services and preview them inside Paseo Web, Desktop, and Mobile with strict **1-host-1-view** multi-host isolation.
+<br />
 
-```bash
-# Install on the remote host (requires npm on daemon PATH)
-paseo plugin add git:zwpride/paseo-portal
-```
+![Paseo Portal Interface](assets/screenshot-en.png)
 
-Optional offline release `.tar.gz` archives are also supported if your environment does not have Git access. Enable **Portal** under **Settings → Plugins**, open the **Portal** sidebar view or workspace **Ports** popover, and use `/ports <port> [path]` to open a live split preview beside your Agent chat.
+[Quick Start](#installation) · [Architecture](#architecture) · [Features](#features-v040) · [Usage](#usage) · [Security](#security-boundaries) · [Contributing](#community--contributing) · [Changelog](CHANGELOG.md)
+
+</div>
 
 ---
 
-## 一行命令安装（单端安装、全端可用）
+## Why Paseo Portal?
 
-只需在运行 Web 服务的远端主机执行一次：
+When an AI coding agent builds a dashboard, Jupyter notebook, Vite dev server, or experiment report on a remote Linux host, previewing it usually requires SSH port forwarding, VPNs, exposing public ports, or manually downloading static HTML exports.
+
+**Paseo Portal** removes that friction:
+
+- **Install once on the remote host**: Immediately preview and interact with remote `127.0.0.1` web apps inside `https://app.paseo.sh`, Paseo Desktop, and Mobile — no second install, no pairing code, no SSH tunnel, and no public port required.
+- **Native client-side rendering & live data**: Your browser executes the page's JavaScript locally while streaming live JSON, Server-Sent Events (SSE), and bidirectional WebSockets over Paseo's existing RPC channel.
+- **Zero-nag optional local forwarding**: When you also want `http://127.0.0.1:<port>` in Chrome, Safari, or `curl`, install Portal locally (or use explicit user-confirmed 1-click peer deployment) to unlock 4-transport end-to-end encrypted local forwarding.
+
+---
+
+## Installation
+
+Requirements: **Paseo `>= 0.22.0`**, **Node.js `>= 22`**, macOS or Linux, and `npm` on the daemon `PATH` when installing from Git.
 
 ```bash
-# 推荐：一行命令直接安装
+# Install on the remote host running your web services
 paseo plugin add git:zwpride/paseo-portal
 
-# 或从本地目录安装
+# Or install from a local checkout
 paseo plugin add /path/to/paseo-portal
 
-# 查看安装状态
+# Verify status
 paseo plugin ls
 ```
 
-> 离线或内网环境也可以下载 Release 发布的 `.tar.gz` 离线包，解压后使用本地目录安装。若插件已运行，可在 **Settings → Plugins** 中确认启用 **Portal**；开发调试时使用 `paseo plugin reload paseo-portal` 热重载。
+> **Offline / air-gapped environments**: Download the pre-bundled, unminified `paseo-portal-0.4.0.tar.gz` archive from [Releases](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.0), extract it, and install the extracted directory with `paseo plugin add <extracted-dir>`. Ensure **Portal** is enabled under **Settings → Plugins**.
 
-### 更新与卸载
+### Update, Reload & Uninstall
 
 ```bash
-# 更新（或重新安装最新代码）
-paseo plugin rm paseo-portal && paseo plugin add git:zwpride/paseo-portal
+# Update to the latest revision
+paseo plugin update paseo-portal
 
-# 卸载
+# Hot-reload during local development
+paseo plugin reload paseo-portal
+
+# Disable & remove
 paseo plugin disable paseo-portal
-paseo plugin rm paseo-portal
-# 可选：清除本地配置与密钥
+paseo plugin remove paseo-portal
+
+# Optional: remove persisted Portal state and keys
 rm -rf "${PASEO_HOME:-$HOME/.paseo}/portal"
 ```
 
 ---
 
-## 架构图
+## Architecture
 
 ```text
 +-----------------------------------------------------------------------------+
 | Paseo Web (app.paseo.sh) / Paseo Desktop / Mobile                           |
-| - 一主机一视图：严格随右上角主机切换器隔离显示当前主机端口                   |
-| - 增强 Web 预览 (PortalWebViewer, 多标签 + 视口预设 + Console/Network)       |
-| - 工作区顶栏 Ports 弹窗 / 独立 portal-web 分屏 / Composer Pill / /ports      |
+| - 1-host-1-view: strictly scoped to the host selected in the top-right bar  |
+| - Enhanced Web Viewer (PortalWebViewer: tabs, viewports, Console / Network) |
+| - Workspace Ports popover, split portal-web panel, Composer Pill, /ports    |
 +--------------------------------------+--------------------------------------+
-                                       | 现有 Paseo RPC 连接 (portal.web.*)
+                                       | Existing Paseo RPC (portal.web.*)
                                        | fetch / XHR / SSE / WebSocket
                                        v
 +-----------------------------------------------------------------------------+
-| 远端 Paseo Portal 插件 (v0.4.0，只需在此安装一次)                            |
-| - PortalWebViewerService (回环 HTML/CSS/JS/图片内联 + 流式 SSE/WS 代理)      |
-| - 自动端口扫描 + HTTP 状态码 / <title> 探测 + 内部控制端口保护               |
+| Remote Paseo Portal Plugin (v0.4.0 — install once here)                     |
+| - PortalWebViewerService (loopback HTML/CSS/JS/image bundler + SSE/WS proxy)|
+| - Port scanner + HTTP status / <title> probe + internal-port protection     |
 +--------------------------------------+--------------------------------------+
-                                       | 默认仅访问回环地址 127.0.0.1 / ::1
+                                       | Loopback only by default (127.0.0.1 / ::1)
                                        v
 +-----------------------------------------------------------------------------+
-| 远端回环服务 (实验看板 / JupyterLab / Vite / Streamlit / 内部调试台)         |
+| Remote Loopback Web App (Dashboards / JupyterLab / Vite / Streamlit / APIs) |
 +-----------------------------------------------------------------------------+
 ```
 
-> **可选本地端口转发**：当本地电脑也安装了 Portal 时，右上角状态胶囊会切换为 **本地映射已就绪**，自动通过 `127.0.0.1:18765-18774` 探测本地控制器，解锁外部浏览器打开与四通道端到端加密转发（`Direct/Tailscale` → `SSH` → `Paseo Relay` → `Paseo RPC`）。未安装本地控制器时，界面保持轻量 **内置预览模式**，开箱即用。
+> **Optional Local Forwarding Mode**: When Portal is also running on your local computer, the top-right status pill switches to **Local Forward** and probes `127.0.0.1:18765-18774` automatically. This unlocks launching remote services in your external system browser or `curl` via encrypted 4-transport routing (`Direct/Tailscale` → `SSH` → `Paseo Relay` → `Paseo RPC`). Without a local controller, Portal stays in zero-setup **In-App Preview** mode.
 
 ---
 
-## 核心特性（v0.4.0）
+## Features (v0.4.0)
 
-| 能力 | 说明 |
+| Feature | Description |
 | --- | --- |
-| **单端安装、全端可用** | 只需在远端安装一次，即可在 Paseo Web（`app.paseo.sh`）、Desktop 和移动端内直接打开与调试回环服务 |
-| **一主机一视图多主机隔离** | `Portal · <Host>` 严格展示当前选中主机自身的检测端口与相关转发，不混入其他已连接主机的服务 |
-| **三态模式状态胶囊** | 清晰区分 `本机直连`、`本地映射已就绪` 与 `内置预览模式`，点击可查看控制器、通道与 Tailscale 详情 |
-| **VS Code 风格 `PORTS` 体验** | 顶栏 `Ports` 弹窗按「当前工作区 / 其他运行中服务」分组，每行提供简洁的 `分屏`、`↗` 与 `⋯` 菜单，新服务在对话底栏轻量提示 |
-| **增强型内置 Web 预览** | 多端口标签页、前进/后退/刷新、统一 `:port` + `/path` 地址栏、实时 `HTTP 200 · 延迟 · SSE / WS` 徽章与 `Auto / 1280 / 390` 视口预设 |
-| **内置 `Console / Network` 调试台** | 实时捕获页面日志、未捕获异常与代理请求状态，支持 **一键复制诊断日志** 直接贴给 Agent 排查 |
-| **完整 RPC 虚拟浏览器桥** | 回环内联静态资源与 ES 模块，实时代理 `fetch`、`XMLHttpRequest`、SSE 与双向文本/二进制 `WebSocket`（含子协议协商） |
-| **双端显式确认一键互装** | 内置由同源仓库构建的未混淆 `assets/self-install.tar.gz`，需用户明确确认后通过 Paseo 原生 `terminals` API 部署 |
-| **可选四通道 E2EE 本地转发** | 本机存在控制器时支持同号绑定、`private`/`lan` 共享与 `Direct/Tailscale`、`SSH`、`Relay`、`RPC` 自动选路 |
+| **Single-install, all clients** | Install once on your remote host and open live dashboards inside Paseo Web (`app.paseo.sh`), Desktop, and Mobile |
+| **1-host-1-view isolation** | `Portal · <Host>` strictly displays only the selected host's listening ports and scoped forwards; no cross-host leakage or stale tabs |
+| **3-state Mode Status Pill** | Clearly distinguishes **This Machine**, **Local Forward**, and **In-App Preview**, with a popover showing controller, transport, and Tailscale details |
+| **VS Code-style `PORTS` UX** | Workspace header `Ports` popover grouped into current workspace vs. other services, hoverable rows with `Split`, `↗`, and `⋯`, plus chat footer alerts |
+| **Enhanced Web Viewer** | Multi-port tab bar, Back/Forward/Reload, unified `:port` + `/path` omnibox, live `HTTP 200 · latency · SSE / WS` badge, and `Auto / 1280 / 390` viewport presets |
+| **Built-in DevTools Drawer** | Real-time `Console` & `Network` capture with color-coded statuses and 1-click **Copy diagnostics** formatted for pasting straight into Agent chat |
+| **Full RPC Virtual Browser Bridge** | Server-side loopback inlining for CSS/images/JS/ES modules plus live `portal.web.*` proxies for `fetch`, `XHR`, streaming SSE, and bidirectional text/binary WebSockets (with subprotocol negotiation) |
+| **User-confirmed 1-click peer install** | Ships unminified `assets/self-install.tar.gz` built from the same repo source; deploys over Paseo's native `terminals` API only after explicit click, with live logs and zero-CLI fallback |
+| **Optional 4-transport E2EE forwarding** | Same-port preference, `private`/`lan` sharing with auth enforcement, and automatic selection across `Direct/Tailscale`, `SSH`, `Paseo Relay`, and `Paseo RPC` |
+
+Additional documentation: [Architecture](docs/ARCHITECTURE.md) · [Install & Operations](docs/INSTALL_AND_OPERATIONS.md) · [App Compatibility](docs/APP_COMPATIBILITY.md) · [Acceptance Report](docs/ACCEPTANCE_REPORT.md)
 
 ---
 
-## 安全边界
+## Usage
 
-- **回环上游隔离**：内置预览器与远端转发节点默认仅访问 `127.0.0.1` 与 `::1`，并拒绝访问 Portal 自身内部控制端口。
-- **本地入口校验**：本地转发服务强制校验 `Host`（防范 DNS 重绑定）、`Origin` 与 `Sec-Fetch-Site`，并使用一次性令牌引导写入 `HttpOnly`、`SameSite=Lax` 会话 Cookie；启用 `lan` 共享时对非回环来源始终强制鉴权。
-- **元数据与本地存储**：主机仅在 `portal/auto-discovery` 写入自动发现摘要，Agent 注册的预览写入 `portal/previews`；本地配置与密钥存储在 `${PASEO_HOME:-$HOME/.paseo}/portal`。
-- **可审计自安装包**：`assets/self-install.tar.gz` 采用 `minifyWhitespace: false` 与 `minifySyntax: false` 构建，内容可读、无混淆，便于开源社区与 `getpaseo/plugins` 安全审计。
+### Entry Points Inside Paseo
 
----
+1. **Sidebar `Portal` screen**: Full host console showing detected listening services, unified `:port | /path` quick open bar, active forwards, and 3-state connection pill.
+2. **Workspace header `Ports` button**: Grouped dropdown showing current-workspace services ahead of other running services on the host.
+3. **Composer Pill (`:port`)**: Lightweight pill above the Agent input bar when services match the workspace directory; click a row to open a split preview beside the conversation.
+4. **Slash command**: Run `/ports` to open the workspace `Ports` panel, or `/ports <port> [path]` (e.g. `/ports 8000 /report/`) to jump straight into a split `portal-web` preview tab.
+5. **External Browser (`↗`)**: Opens directly on `127.0.0.1` when viewing your local machine, offers a **Tailscale Direct** link for `0.0.0.0` services when Tailscale is present, or guides you through optional local forwarding setup.
 
-## 使用小贴士：让 Agent 生成兼容相对路径的看板
+### Prompt Template for Remote Agents
+
+Paste this into your remote Paseo Agent when asking it to build a dashboard:
 
 ```text
-请帮我在当前目录创建一个轻量级实验对比 Web 看板，并确保兼容 Paseo Portal 的增强 Web 预览：
-1. 服务只监听 127.0.0.1，优先读取环境变量 PORT（默认 8000）。
-2. 所有 HTML/CSS/JS/API/图片/SSE/WebSocket 资源一律使用相对路径（如 ./app.js、./api/metrics、./events），不要硬编码 http://127.0.0.1:<port>。
-3. 后端重定向只使用相对路径（如 /report/）。
-4. 写清楚页面 <title>，便于 Portal 自动探测展示。
-5. 若使用 WebSocket，根据 location.protocol 自动切换 ws:/wss: 并使用相对路径拼接。
+Create a lightweight web dashboard in the current directory compatible with Paseo Portal's Enhanced Web Viewer:
+1. Bind strictly to 127.0.0.1 and respect the PORT environment variable (default 8000).
+2. Use relative URLs for all HTML, CSS, JS, images, API fetches, SSE streams, and WebSockets (e.g., ./app.js, ./api/metrics, ./events). Never hardcode http://127.0.0.1:<port>.
+3. Use relative paths for backend redirects (e.g., /report/).
+4. Include a clear HTML <title> so Portal labels the port automatically.
+5. For WebSockets, derive ws:/wss: from location.protocol and connect using a relative path.
 ```
 
 ---
 
-## 开发与验证
+## Security Boundaries
+
+- **Loopback-only upstream by default**: Both the in-app Web Viewer and the remote forwarding node only connect to `127.0.0.1` and `::1`, and explicitly block Portal's own internal control ports.
+- **Strict local ingress protection**: The local forwarding server enforces `Host` (DNS rebinding defense), `Origin`, and `Sec-Fetch-Site` validation, bootstrapping an `HttpOnly`, `SameSite=Lax` session cookie from a one-time token. Non-loopback requests under `lan` visibility always require authentication.
+- **Metadata & storage scope**: Auto-discovery summaries are written under workspace metadata key `portal/auto-discovery` and Agent preview registrations under `portal/previews`. Persisted keys and settings live under `${PASEO_HOME:-$HOME/.paseo}/portal` (`0o700` dir / `0o600` file).
+- **Auditable self-install archive**: `assets/self-install.tar.gz` is built with `minifyWhitespace: false` and `minifySyntax: false` so every line is human-readable and verifiable by both users and the `getpaseo/plugins` security review process.
+
+---
+
+## Development & Showcase Suite
 
 ```bash
 npm install
-npm run build:self-bundle
-npm run typecheck
-npm run check:bundles
-npm test
-npm run showcase:start         # 启动 3 个交互示例页 (:18081 SSE / :18082 粒子沙盒 / :18083 WS 测速)
+npm run build:self-bundle      # Rebuild deterministic, unminified assets/self-install.tar.gz
+npm run typecheck              # TypeScript checks across client, server, shared, and tests
+npm run check:bundles          # Client/server boundary & forbidden-global checks
+npm test                       # Full Vitest suite (11 files / 78 tests)
+```
+
+Try the included zero-dependency interactive preview apps locally:
+
+```bash
+npm run demo:start             # Experiment comparison dashboard on http://127.0.0.1:18000/report/
+npm run showcase:start         # 3 showcase apps:
+                               #   :18081 LLM SSE Streaming Playground
+                               #   :18082 60FPS Particle Gravity Canvas
+                               #   :18083 WebSocket RTT Oscilloscope & Topology Demo
 ```
 
 ---
 
-## 欢迎试用与参与贡献 (Community & Contributing)
+## Community & Contributing
 
-非常欢迎大家试用 **Paseo Portal**、反馈实际使用中的框架兼容性问题或界面建议，并一起参与共建！
+**We'd love for you to try Paseo Portal!** Compatibility reports across frameworks (JupyterLab, Streamlit, TensorBoard, Vite, Gradio, Marimo, custom dashboards), UI suggestions, bug reports, and pull requests are all warmly welcome.
 
-- **报告问题 / 提出建议**：在 [GitHub Issues](https://github.com/zwpride/paseo-portal/issues) 提交复现步骤、Paseo 版本与 **调试台 → 复制诊断日志** 的脱敏输出。
-- **提交代码 / 文档改进**：阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解本地开发、测试流程与 PR 规范，提交前请确保 `npm run build:self-bundle && npm run typecheck && npm run check:bundles && npm test` 全部通过。
-- **开源许可**：本项目遵循 [Apache-2.0](LICENSE) 协议，保留 `Copyright 2026 zwpride` 与 [NOTICE](NOTICE)。
+- **Report bugs or request features**: Open a [GitHub Issue](https://github.com/zwpride/paseo-portal/issues) with your Paseo version, framework/app name, reproduction steps, and redacted output from **DevTools → Copy diagnostics**.
+- **Submit a PR**: Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow, Marketplace rules, and PR checklist. Please ensure `npm run build:self-bundle && npm run typecheck && npm run check:bundles && npm test` passes before opening a PR.
+- **License**: Released under the [Apache License 2.0](LICENSE), `Copyright 2026 zwpride` (see [NOTICE](NOTICE)).

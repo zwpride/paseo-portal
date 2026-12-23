@@ -91,14 +91,14 @@ v1.0.0 默认零配对运行，无需再走 v0.1.0 的手动配对流程。如�
 更新到最新版：
 
 ```bash
-paseo plugin rm paseo-portal && paseo plugin install git:zwpride/paseo-portal
+paseo plugin update paseo-portal
 ```
 
 卸载插件：
 
 ```bash
 paseo plugin disable paseo-portal
-paseo plugin rm paseo-portal
+paseo plugin remove paseo-portal
 ```
 
 彻底清除本地配置与密钥：
