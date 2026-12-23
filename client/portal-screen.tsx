@@ -34,7 +34,6 @@ import {
 import { messages } from "./messages.js";
 import {
   LOCAL_HOST_SELECTOR,
-  MAC_INSTALL_CMD,
   buildDetectedItems,
   formatErrorMessage,
   invokeOpenBrowserSafely,
@@ -44,6 +43,7 @@ import {
   type BuiltinWebTarget,
   type WorkspaceIndex,
 } from "./portal-helpers.js";
+import { PortalWebViewer, type WebViewerTabItem } from "./web-viewer.js";
 
 const LOCAL_CONTROLLER_PORT_START = 18765;
 const LOCAL_CONTROLLER_PORT_END = 18774;
@@ -255,12 +255,6 @@ interface EditTarget {
   isLocalDirect?: boolean;
 }
 
-interface MacGuideTarget {
-  port: number;
-  path: string;
-  name?: string;
-}
-
 export interface PortalPortsViewProps {
   theme: PluginSurfaceProps["theme"];
   host: PluginSurfaceProps["host"];
@@ -271,6 +265,7 @@ export interface PortalPortsViewProps {
   initialPort?: number;
   initialPath?: string;
   initialRevision?: number;
+  onOpenWebBeside?: (port: number, path: string, title?: string) => void;
   compactHeader?: boolean;
 }
 
@@ -284,6 +279,7 @@ export function PortalPortsView({
   initialPort,
   initialPath,
   initialRevision,
+  onOpenWebBeside,
   compactHeader,
 }: PortalPortsViewProps) {
   const { t } = useTranslation(messages);
@@ -311,7 +307,6 @@ export function PortalPortsView({
   const [hostState, setHostState] = useState<PortalFullState | null>(null);
   const [remoteBundle, setRemoteBundle] = useState<AutoConnectBundle | null>(null);
   const [localCtrl, setLocalCtrl] = useState<{ port: number; state: PortalFullState } | null>(null);
-  const [localChecked, setLocalChecked] = useState(false);
 
   const [currentHostWorkspaces, setCurrentHostWorkspaces] = useState<WorkspaceIndex | null>(null);
   const [peerWorkspaces, setPeerWorkspaces] = useState<Record<string, WorkspaceIndex>>({});
@@ -324,8 +319,9 @@ export function PortalPortsView({
   const [actionKey, setActionKey] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [togglingAutoForward, setTogglingAutoForward] = useState(false);
-  const [retryingMacGuide, setRetryingMacGuide] = useState(false);
-  const [macGuideTarget, setMacGuideTarget] = useState<MacGuideTarget | null>(null);
+  const [webTabs, setWebTabs] = useState<WebViewerTabItem[]>([]);
+  const [activeWebTabId, setActiveWebTabId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<"ports" | "web">("ports");
   const [showIgnored, setShowIgnored] = useState(false);
   const [editTarget, setEditTarget] = useState<EditTarget | null>(null);
   const [editLabel, setEditLabel] = useState("");
@@ -358,7 +354,6 @@ export function PortalPortsView({
   const checkLocal = useCallback(async () => {
     const found = await discoverLocalController();
     setLocalCtrl(found);
-    setLocalChecked(true);
     return found;
   }, []);
 
@@ -745,6 +740,49 @@ export function PortalPortsView({
     [getBundle, handleOpenExternal, remoteBundle],
   );
 
+  const openInEnhancedWeb = useCallback(
+    (port: number, rawPath?: string, title?: string) => {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        toast.error(t("quick.invalidPort"));
+        return;
+      }
+      const cleanPath = normalizeLocalPath(rawPath);
+      const tabId = `tab_${port}`;
+      setWebTabs((prev) => {
+        const existing = prev.find((tab) => tab.id === tabId);
+        if (existing) {
+          return prev.map((tab) =>
+            tab.id === tabId ? { ...tab, path: cleanPath, title: title ?? tab.title } : tab,
+          );
+        }
+        return [...prev, { id: tabId, port, path: cleanPath, title }];
+      });
+      setActiveWebTabId(tabId);
+      setViewMode("web");
+    },
+    [t, toast],
+  );
+
+  const handleCloseWebTab = useCallback((id: string) => {
+    setWebTabs((prev) => {
+      const next = prev.filter((tab) => tab.id !== id);
+      if (next.length === 0) {
+        setActiveWebTabId(null);
+        setViewMode("ports");
+      } else {
+        setActiveWebTabId((cur) => (cur === id ? next[next.length - 1].id : cur));
+      }
+      return next;
+    });
+  }, []);
+
+  const handleWebPageLoaded = useCallback((info: { port: number; path: string; title: string }) => {
+    const tabId = `tab_${info.port}`;
+    setWebTabs((prev) =>
+      prev.map((tab) => (tab.id === tabId ? { ...tab, title: info.title } : tab)),
+    );
+  }, []);
+
   const handleOpen = useCallback(
     async (override?: {
       hostRefId?: string;
@@ -802,18 +840,15 @@ export function PortalPortsView({
           } else if (result.displayUrl) {
             toast.show(`${t("forwards.openedInBrowser")}: ${result.displayUrl}`, { variant: "info" });
           }
-        } else {
-          const ctrl = localCtrl ?? (await checkLocal());
-          if (!ctrl) {
-            setMacGuideTarget({ port, path, name });
-            return;
-          }
-          await openViaLocalController(ctrl, {
+        } else if (localCtrl) {
+          await openViaLocalController(localCtrl, {
             hostRefId: override?.hostRefId,
             port,
             path,
             name,
           });
+        } else {
+          openInEnhancedWeb(port, path, name);
         }
       } catch (err) {
         toast.error(formatErrorMessage(err));
@@ -822,11 +857,11 @@ export function PortalPortsView({
       }
     },
     [
-      checkLocal,
       handleOpenExternal,
       isLocalHostView,
       localCtrl,
       openForwardRpc,
+      openInEnhancedWeb,
       openViaLocalController,
       pathText,
       portText,
@@ -835,29 +870,6 @@ export function PortalPortsView({
       toast,
     ],
   );
-
-  const handleRetryMacGuide = useCallback(async () => {
-    if (!macGuideTarget) return;
-    setRetryingMacGuide(true);
-    try {
-      const found = await checkLocal();
-      if (!found) {
-        toast.error(t("macGuide.stillNotFound"));
-        return;
-      }
-      const target = macGuideTarget;
-      setMacGuideTarget(null);
-      await openViaLocalController(found, {
-        port: target.port,
-        path: target.path,
-        name: target.name,
-      });
-    } catch (err) {
-      toast.error(formatErrorMessage(err));
-    } finally {
-      setRetryingMacGuide(false);
-    }
-  }, [checkLocal, macGuideTarget, openViaLocalController, t, toast]);
 
   const handleToggleVisibility = useCallback(
     async (fwd: ForwardEntryState) => {
@@ -1211,6 +1223,8 @@ export function PortalPortsView({
 
   const activeForwards = controllerState?.forwards ?? [];
   const autoForwardOn = Boolean((controllerState ?? hostState)?.settings.autoForwardNewPorts);
+  const canForwardExternally = isLocalHostView || Boolean(localCtrl);
+  const activeWebTab = webTabs.find((tab) => tab.id === activeWebTabId) ?? webTabs[0] ?? null;
 
   const renderTelemetry = (fwd: ForwardEntryState) => {
     const parts: string[] = [];
@@ -1224,6 +1238,34 @@ export function PortalPortsView({
     return parts.join(" · ");
   };
 
+  if (viewMode === "web" && activeWebTab) {
+    return (
+      <View style={styles.root}>
+        {bridgeSession && localCtrl ? (
+          <RpcBridgeRelay
+            localControllerPort={localCtrl.port}
+            hostRefId={bridgeSession.hostRefId}
+            sessionId={bridgeSession.sessionId}
+          />
+        ) : null}
+        <PortalWebViewer
+          theme={theme}
+          tabs={webTabs}
+          activeTabId={activeWebTab.id}
+          onSelectTab={(id) => setActiveWebTabId(id)}
+          onCloseTab={handleCloseWebTab}
+          onBackToPorts={() => setViewMode("ports")}
+          onOpenBeside={onOpenWebBeside}
+          port={activeWebTab.port}
+          initialPath={activeWebTab.path}
+          initialTitle={activeWebTab.title}
+          onPageLoaded={handleWebPageLoaded}
+          compact={compactHeader || layout.compact}
+        />
+      </View>
+    );
+  }
+
   return (
     <View style={styles.root}>
       {bridgeSession && localCtrl ? (
@@ -1233,75 +1275,6 @@ export function PortalPortsView({
           sessionId={bridgeSession.sessionId}
         />
       ) : null}
-
-      {/* Mac local forward setup modal */}
-      <Modal
-        title={t("macGuide.title")}
-        open={macGuideTarget !== null}
-        onOpenChange={(open) => {
-          if (!open) setMacGuideTarget(null);
-        }}
-      >
-        <Modal.Content>
-          <View style={{ gap: 12 }}>
-            <Text style={{ color: colors.foreground, fontSize: 13, lineHeight: 19 }}>
-              {t("macGuide.description")}
-            </Text>
-            {macGuideTarget ? (
-              <View style={styles.codeBox}>
-                <Text style={styles.muted}>{t("macGuide.targetLabel")}</Text>
-                <Text selectable style={{ color: colors.accent, fontSize: 13, fontWeight: "600", marginTop: 2 }}>
-                  :{macGuideTarget.port}
-                  {macGuideTarget.path}
-                  {macGuideTarget.name ? ` · ${macGuideTarget.name}` : ""}
-                </Text>
-              </View>
-            ) : null}
-            <View style={{ gap: 6 }}>
-              <Text style={styles.sectionTitle}>{t("macGuide.installLabel")}</Text>
-              <View style={styles.codeBox}>
-                <Text selectable style={{ color: colors.foreground, fontSize: 12, fontFamily: "monospace" }}>
-                  {MAC_INSTALL_CMD}
-                </Text>
-              </View>
-            </View>
-            <View style={{ gap: 8 }}>
-              <ActionButton
-                label={t("macGuide.copyCmd")}
-                primary
-                onPress={() => void handleCopy(MAC_INSTALL_CMD, t("banner.installCmdCopied"))}
-                colors={colors}
-              />
-              <ActionButton
-                label={t("macGuide.retryOpen")}
-                loading={retryingMacGuide}
-                loadingLabel={t("macGuide.retrying")}
-                onPress={() => void handleRetryMacGuide()}
-                colors={colors}
-              />
-              {openBrowser && macGuideTarget ? (
-                <ActionButton
-                  label={t("macGuide.openBuiltinWeb")}
-                  onPress={() => {
-                    const target = macGuideTarget;
-                    setMacGuideTarget(null);
-                    handleOpenInBuiltinWeb(target.port, target.path);
-                  }}
-                  colors={colors}
-                />
-              ) : null}
-              <View style={[styles.row, { justifyContent: "flex-end", marginTop: 4 }]}>
-                <ActionButton
-                  label={t("macGuide.close")}
-                  subtle
-                  onPress={() => setMacGuideTarget(null)}
-                  colors={colors}
-                />
-              </View>
-            </View>
-          </View>
-        </Modal.Content>
-      </Modal>
 
       {/* Edit port modal */}
       <Modal
@@ -1375,19 +1348,30 @@ export function PortalPortsView({
             <Text style={styles.muted}>· {host.label}</Text>
           </View>
           <View style={styles.row}>
-            <ActionButton
-              label={autoForwardOn ? t("quick.autoForwardOn") : t("quick.autoForwardOff")}
-              loading={togglingAutoForward}
-              loadingLabel={t("settings.saving")}
-              primary={autoForwardOn}
-              subtle
-              onPress={() => void handleToggleAutoForwardNew()}
-              colors={colors}
-            />
+            {webTabs.length > 0 ? (
+              <ActionButton
+                label={`${t("quick.backToWeb")} (${webTabs.length})`}
+                primary
+                subtle
+                onPress={() => setViewMode("web")}
+                colors={colors}
+              />
+            ) : null}
+            {canForwardExternally ? (
+              <ActionButton
+                label={autoForwardOn ? t("quick.autoForwardOn") : t("quick.autoForwardOff")}
+                loading={togglingAutoForward}
+                loadingLabel={t("settings.saving")}
+                primary={autoForwardOn && webTabs.length === 0}
+                subtle
+                onPress={() => void handleToggleAutoForwardNew()}
+                colors={colors}
+              />
+            ) : null}
             <ActionButton
               label={t("quick.refresh")}
               loading={refreshing}
-              loadingLabel={t("macGuide.retrying")}
+              loadingLabel={t("viewer.loadingShort")}
               subtle
               onPress={() => void handleRefresh()}
               colors={colors}
@@ -1395,31 +1379,7 @@ export function PortalPortsView({
           </View>
         </View>
 
-        {/* Shown only when viewing remote host without local Mac Portal controller */}
-        {localChecked && !isLocalHostView && !localCtrl ? (
-          <View style={[styles.card, { borderColor: colors.accent }]}>
-            <Text style={{ color: colors.foreground, fontSize: 12 }}>
-              {t("banner.installMacHint")}
-            </Text>
-            <View style={styles.row}>
-              <ActionButton
-                label={t("banner.copyInstallCmd")}
-                primary
-                subtle
-                onPress={() => void handleCopy(MAC_INSTALL_CMD, t("banner.installCmdCopied"))}
-                colors={colors}
-              />
-              <ActionButton
-                label={t("banner.recheckLocal")}
-                subtle
-                onPress={() => void checkLocal()}
-                colors={colors}
-              />
-            </View>
-          </View>
-        ) : null}
-
-        {/* Quick forward / open bar */}
+        {/* Quick open bar */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>{t("quick.title")}</Text>
           <View style={{ gap: 8 }}>
@@ -1465,10 +1425,38 @@ export function PortalPortsView({
                 placeholder={t("quick.pathPlaceholder")}
                 placeholderTextColor={colors.foregroundMuted}
               />
+              <ActionButton
+                label={t("quick.openButton")}
+                primary
+                disabled={!portText.trim()}
+                onPress={() => {
+                  const p = Number(portText.trim());
+                  if (!Number.isInteger(p) || p < 1 || p > 65535) {
+                    toast.error(t("quick.invalidPort"));
+                    return;
+                  }
+                  openInEnhancedWeb(p, normalizeLocalPath(pathText));
+                }}
+                colors={colors}
+              />
+              {onOpenWebBeside ? (
+                <ActionButton
+                  label={t("quick.openBeside")}
+                  disabled={!portText.trim()}
+                  onPress={() => {
+                    const p = Number(portText.trim());
+                    if (!Number.isInteger(p) || p < 1 || p > 65535) {
+                      toast.error(t("quick.invalidPort"));
+                      return;
+                    }
+                    onOpenWebBeside(p, normalizeLocalPath(pathText));
+                  }}
+                  colors={colors}
+                />
+              ) : null}
               {openBrowser ? (
                 <ActionButton
                   label={t("quick.openBuiltinWeb")}
-                  primary
                   disabled={!portText.trim()}
                   onPress={() => {
                     const p = Number(portText.trim());
@@ -1481,22 +1469,23 @@ export function PortalPortsView({
                   colors={colors}
                 />
               ) : null}
-              <ActionButton
-                label={t("quick.openButton")}
-                loading={openingKey === "quick"}
-                loadingLabel={t("quick.opening")}
-                primary={!openBrowser}
-                disabled={!portText.trim()}
-                onPress={() =>
-                  void handleOpen({
-                    port: Number(portText.trim()),
-                    path: normalizeLocalPath(pathText),
-                    loadingKey: "quick",
-                    localOnly: isLocalDirectSelected,
-                  })
-                }
-                colors={colors}
-              />
+              {canForwardExternally ? (
+                <ActionButton
+                  label={t("quick.openBrowserButton")}
+                  loading={openingKey === "quick"}
+                  loadingLabel={t("quick.opening")}
+                  disabled={!portText.trim()}
+                  onPress={() =>
+                    void handleOpen({
+                      port: Number(portText.trim()),
+                      path: normalizeLocalPath(pathText),
+                      loadingKey: "quick",
+                      localOnly: isLocalDirectSelected,
+                    })
+                  }
+                  colors={colors}
+                />
+              ) : null}
             </View>
           </View>
         </View>
@@ -1629,10 +1618,28 @@ export function PortalPortsView({
                       ) : null}
                     </View>
                     <View style={styles.row}>
+                      <ActionButton
+                        label={t("detected.open")}
+                        primary
+                        subtle
+                        onPress={() =>
+                          openInEnhancedWeb(service.port, service.defaultPath, service.label)
+                        }
+                        colors={colors}
+                      />
+                      {onOpenWebBeside ? (
+                        <ActionButton
+                          label={t("detected.openBeside")}
+                          subtle
+                          onPress={() =>
+                            onOpenWebBeside(service.port, service.defaultPath, service.label)
+                          }
+                          colors={colors}
+                        />
+                      ) : null}
                       {builtinTarget ? (
                         <ActionButton
                           label={t("detected.openBuiltinWeb")}
-                          primary
                           subtle
                           onPress={() => handleOpenBuiltinTarget(builtinTarget)}
                           colors={colors}
@@ -1640,8 +1647,7 @@ export function PortalPortsView({
                       ) : null}
                       {isLocalDirect ? (
                         <ActionButton
-                          label={t("detected.open")}
-                          primary={!builtinTarget}
+                          label={t("detected.openBrowser")}
                           subtle
                           loading={openingKey === rowOpenKey}
                           loadingLabel={t("quick.opening")}
@@ -1657,33 +1663,33 @@ export function PortalPortsView({
                           }
                           colors={colors}
                         />
-                      ) : existingFwd?.openUrl ? (
-                        <ActionButton
-                          label={t("detected.open")}
-                          primary={!builtinTarget}
-                          subtle
-                          onPress={() => void handleOpenExternal(existingFwd.openUrl!, { showUrlToast: true })}
-                          colors={colors}
-                        />
-                      ) : (
-                        <ActionButton
-                          label={t("detected.open")}
-                          primary={!builtinTarget}
-                          subtle
-                          loading={openingKey === rowOpenKey}
-                          loadingLabel={t("quick.opening")}
-                          onPress={() =>
-                            void handleOpen({
-                              hostRefId: hostRefId || undefined,
-                              port: service.port,
-                              path: service.defaultPath,
-                              name: service.label,
-                              loadingKey: rowOpenKey,
-                            })
-                          }
-                          colors={colors}
-                        />
-                      )}
+                      ) : canForwardExternally ? (
+                        existingFwd?.openUrl ? (
+                          <ActionButton
+                            label={t("detected.openBrowser")}
+                            subtle
+                            onPress={() => void handleOpenExternal(existingFwd.openUrl!, { showUrlToast: true })}
+                            colors={colors}
+                          />
+                        ) : (
+                          <ActionButton
+                            label={t("detected.openBrowser")}
+                            subtle
+                            loading={openingKey === rowOpenKey}
+                            loadingLabel={t("quick.opening")}
+                            onPress={() =>
+                              void handleOpen({
+                                hostRefId: hostRefId || undefined,
+                                port: service.port,
+                                path: service.defaultPath,
+                                name: service.label,
+                                loadingKey: rowOpenKey,
+                              })
+                            }
+                            colors={colors}
+                          />
+                        )
+                      ) : null}
                       {isLocalDirect ? (
                         <ActionButton
                           label={t("forwards.copy")}
@@ -1746,8 +1752,8 @@ export function PortalPortsView({
           )}
         </View>
 
-        {/* Active / saved forwards */}
-        {activeForwards.length > 0 ? (
+        {/* Active / saved forwards (only when a local forwarding daemon is present) */}
+        {canForwardExternally && activeForwards.length > 0 ? (
           <View style={styles.card}>
             <Text style={styles.sectionTitle}>{t("forwards.title")}</Text>
             <View style={{ gap: 8 }}>

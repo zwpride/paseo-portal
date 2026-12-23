@@ -308,3 +308,104 @@ export function previewRouteId(routeId: string): string {
   if (routeId.length <= 16) return routeId;
   return `${routeId.slice(0, 10)}...${routeId.slice(-6)}`;
 }
+
+// ============================================================================
+// Single-install Enhanced Paseo Web Viewer schemas (v1.1.0)
+// ============================================================================
+
+export const WebOpenPageInputSchema = z.object({
+  port: PortSchema,
+  path: z.string().max(2048).default("/"),
+});
+export type WebOpenPageInput = z.infer<typeof WebOpenPageInputSchema>;
+
+export const WebPageCspSchema = z.object({
+  resourceDomains: z.array(z.string()),
+  connectDomains: z.array(z.string()),
+});
+export type WebPageCsp = z.infer<typeof WebPageCspSchema>;
+
+export const WebPageSnapshotSchema = z.object({
+  virtualUrl: z.string(),
+  origin: z.string(),
+  port: PortSchema,
+  path: z.string(),
+  status: z.number().int(),
+  statusText: z.string(),
+  contentType: z.string(),
+  title: z.string(),
+  html: z.string(),
+  csp: WebPageCspSchema,
+  latencyMs: z.number(),
+});
+export type WebPageSnapshot = z.infer<typeof WebPageSnapshotSchema>;
+
+export const WebProxyFetchInputSchema = z.object({
+  port: PortSchema,
+  path: z.string().min(1).max(4096),
+  method: z
+    .enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+    .default("GET"),
+  headers: z.record(z.string(), z.string()).default({}),
+  bodyBase64: z.string().max(4 * 1024 * 1024).nullable().optional(),
+});
+export type WebProxyFetchInput = z.infer<typeof WebProxyFetchInputSchema>;
+
+export const WebProxyFetchOutputSchema = z.object({
+  status: z.number().int(),
+  statusText: z.string(),
+  headers: z.record(z.string(), z.string()),
+  bodyBase64: z.string(),
+  truncated: z.boolean(),
+  latencyMs: z.number(),
+});
+export type WebProxyFetchOutput = z.infer<typeof WebProxyFetchOutputSchema>;
+
+export const WebSseSubscribeInputSchema = z.object({
+  port: PortSchema,
+  path: z.string().min(1).max(4096),
+});
+export type WebSseSubscribeInput = z.infer<typeof WebSseSubscribeInputSchema>;
+
+export const WebSseEventSchema = z.object({
+  kind: z.enum(["open", "event", "error", "closed"]),
+  event: z.string().optional(),
+  data: z.string().optional(),
+  id: z.string().optional(),
+  retry: z.number().int().optional(),
+  message: z.string().optional(),
+});
+export type WebSseEvent = z.infer<typeof WebSseEventSchema>;
+
+export const WebWsSubscribeInputSchema = z.object({
+  sessionId: z.string().min(1).max(80),
+  port: PortSchema,
+  path: z.string().min(1).max(4096),
+  protocols: z.array(z.string().max(120)).max(16).default([]),
+});
+export type WebWsSubscribeInput = z.infer<typeof WebWsSubscribeInputSchema>;
+
+export const WebWsServerEventSchema = z.object({
+  kind: z.enum(["open", "message", "close", "error"]),
+  protocol: z.string().optional(),
+  isBinary: z.boolean().optional(),
+  data: z.string().optional(),
+  code: z.number().int().optional(),
+  reason: z.string().optional(),
+  message: z.string().optional(),
+});
+export type WebWsServerEvent = z.infer<typeof WebWsServerEventSchema>;
+
+export const WebWsSendInputSchema = z.object({
+  sessionId: z.string().min(1).max(80),
+  isBinary: z.boolean(),
+  data: z.string().max(3 * 1024 * 1024),
+});
+export type WebWsSendInput = z.infer<typeof WebWsSendInputSchema>;
+
+export const WebWsCloseInputSchema = z.object({
+  sessionId: z.string().min(1).max(80),
+  code: z.number().int().optional(),
+  reason: z.string().max(123).optional(),
+});
+export type WebWsCloseInput = z.infer<typeof WebWsCloseInputSchema>;

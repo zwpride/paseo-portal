@@ -1,7 +1,7 @@
 {
   "name": "paseo-portal",
-  "version": "1.0.0",
-  "description": "Zero-config VS Code-style Ports panel, built-in Web launcher, and multi-transport local port forwarding for Paseo (Direct/Tailscale, SSH, Paseo Relay, Paseo RPC).",
+  "version": "1.1.0",
+  "description": "Single-install Enhanced Paseo Web Viewer & VS Code-style Ports panel: RPC HTTP/SSE/WebSocket bridge, Console/Network DevTools, split preview next to Agent chat, plus optional local port forwarding.",
   "files": [
     "paseo-plugin.json",
     "index.client.tsx",

@@ -7,6 +7,7 @@ import { PortalScreen } from "./client/portal-screen.js";
 import { PortalSettingsScreen } from "./client/settings-screen.js";
 import {
   PortalComposerPill,
+  PortalWebWorkspacePanel,
   PortalWorkspaceBadge,
   PortalWorkspacePanel,
 } from "./client/workspace-surfaces.js";
@@ -14,6 +15,12 @@ import {
 const PortsPanelParamsSchema = z.object({
   port: z.number().int().min(1).max(65535).optional(),
   path: z.string().max(2048).optional(),
+});
+
+const WebPanelParamsSchema = z.object({
+  port: z.number().int().min(1).max(65535),
+  path: z.string().max(2048).optional(),
+  title: z.string().max(160).optional(),
 });
 
 function PortalSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
@@ -46,6 +53,15 @@ export default function contribute(client: PluginClientContext) {
     params: PortsPanelParamsSchema,
     Component: PortalWorkspacePanel,
   });
+  const removeWebPanel = client.addWorkspacePanel({
+    id: "portal-web",
+    title: messages.message("nav.webPanelTitle"),
+    icon: "Globe",
+    locations: ["workspace", "explorer"],
+    minWidth: 320,
+    params: WebPanelParamsSchema,
+    Component: PortalWebWorkspacePanel,
+  });
   const removeWorkspaceBadge = client.addWorkspaceRowBadgeItem({
     id: "portal-ports-badge",
     title: messages.message("nav.badgeTitle"),
@@ -64,12 +80,18 @@ export default function contribute(client: PluginClientContext) {
     context: "workspace",
     async onSubmit(context) {
       const parsed = parsePortsSlashArgs(context.args);
-      const params =
-        parsed.port !== undefined
-          ? { port: parsed.port, path: parsed.path ?? "/" }
-          : undefined;
+      if (parsed.port !== undefined) {
+        context.workspaceLayout.open(
+          {
+            panelId: "portal-web",
+            params: { port: parsed.port, path: parsed.path ?? "/" },
+          },
+          { placement: { type: "beside" } },
+        );
+        return;
+      }
       context.workspaceLayout.open(
-        params ? { panelId: "ports", params } : { panelId: "ports" },
+        { panelId: "ports" },
         { placement: { type: "beside" } },
       );
     },
@@ -97,6 +119,7 @@ export default function contribute(client: PluginClientContext) {
     removeSlash();
     removeComposerPill();
     removeWorkspaceBadge();
+    removeWebPanel();
     removeWorkspacePanel();
     removeSidebar();
     removeScreen();

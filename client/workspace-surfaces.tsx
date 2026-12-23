@@ -1,5 +1,4 @@
 import {
-  openExternalUrl,
   useAgent,
   useTranslation,
   useWorkspace,
@@ -21,6 +20,8 @@ import { formatErrorMessage, normalizeLocalPath } from "./portal-helpers.js";
 import { PortalPortsView } from "./portal-screen.js";
 import { matchesWorkspaceDir, useSharedPortalState } from "./shared-state.js";
 
+export { PortalWebWorkspacePanel } from "./web-viewer.js";
+
 export interface PortalWorkspacePanelParams {
   readonly port?: number;
   readonly path?: string;
@@ -28,6 +29,7 @@ export interface PortalWorkspacePanelParams {
 
 export function PortalWorkspacePanel(props: PluginWorkspacePanelProps<PortalWorkspacePanelParams>) {
   const workspace = useWorkspace(props.workspaceId);
+  const layout = useWorkspaceLayout(props.workspaceId);
   return (
     <PortalPortsView
       theme={props.theme}
@@ -39,6 +41,15 @@ export function PortalWorkspacePanel(props: PluginWorkspacePanelProps<PortalWork
       initialPort={props.params?.port}
       initialPath={props.params?.path}
       initialRevision={props.revision}
+      onOpenWebBeside={(port, path, title) => {
+        layout.open(
+          {
+            panelId: "portal-web",
+            params: { port, path: normalizeLocalPath(path), title },
+          },
+          { placement: { type: "beside" } },
+        );
+      }}
       compactHeader
     />
   );
@@ -121,15 +132,23 @@ function ComposerPortsPopover({
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
-                    void openExternalUrl(serviceUrl)
-                      .then(() => {
-                        toast.show(`${t("forwards.openedInBrowser")}: ${serviceUrl}`, { variant: "info" });
-                        close();
-                      })
-                      .catch((err) => {
-                        toast.error(formatErrorMessage(err, t("detected.openFailed")));
-                        close();
-                      });
+                    try {
+                      layout.open(
+                        {
+                          panelId: "portal-web",
+                          params: {
+                            port: svc.port,
+                            path: normalizeLocalPath(svc.defaultPath),
+                            title: svc.label,
+                          },
+                        },
+                        { placement: { type: "beside" } },
+                      );
+                    } catch (err) {
+                      toast.error(formatErrorMessage(err, t("detected.openFailed")));
+                    } finally {
+                      close();
+                    }
                   }}
                   style={(pressState) =>
                     popoverButtonStyle(pressState as { pressed: boolean; hovered?: boolean }, {

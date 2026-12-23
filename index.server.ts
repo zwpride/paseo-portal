@@ -203,6 +203,51 @@ export default function contribute(server: PluginServerContext) {
     return service.stopStaticPreview(input.id);
   });
 
+  server.handle(Rpc.webOpenPage, async (input) => {
+    await ready;
+    return await service.openWebPage(input.port, input.path);
+  });
+
+  server.handle(Rpc.webProxyFetch, async (input) => {
+    await ready;
+    return await service.proxyWebFetch(input);
+  });
+
+  server.handle(Rpc.webSubscribeSse, async (input, context) => {
+    await ready;
+    return service.subscribeWebSse(
+      input.port,
+      input.path,
+      (event) => {
+        if (context.signal.aborted) return;
+        void context.push(event).catch(() => undefined);
+      },
+      context.signal,
+    );
+  });
+
+  server.handle(Rpc.webWsSubscribe, async (input, context) => {
+    await ready;
+    return service.subscribeWebWs(
+      input,
+      (event) => {
+        if (context.signal.aborted) return;
+        void context.push(event).catch(() => undefined);
+      },
+      context.signal,
+    );
+  });
+
+  server.handle(Rpc.webWsSend, async (input) => {
+    await ready;
+    return { ok: service.sendWebWs(input) };
+  });
+
+  server.handle(Rpc.webWsClose, async (input) => {
+    await ready;
+    return { ok: service.closeWebWs(input) };
+  });
+
   return async () => {
     stopDiscoverySync();
     for (const cleanup of hookCleanups) {

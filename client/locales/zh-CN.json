@@ -3,9 +3,10 @@
     "title": "Portal",
     "command": "打开 Portal 端口转发",
     "panelTitle": "端口 (Ports)",
+    "webPanelTitle": "Web 预览",
     "badgeTitle": "监听端口",
     "pillTitle": "工作区端口",
-    "slashDescription": "打开工作区 Ports 面板或快速打开指定端口"
+    "slashDescription": "打开工作区 Ports 面板或分屏预览指定端口"
   },
   "settings": {
     "title": "Portal",
@@ -34,11 +35,14 @@
     "recheckLocal": "重新检测"
   },
   "quick": {
-    "title": "快速打开远端服务",
+    "title": "打开服务",
     "portPlaceholder": "端口，如 8000",
     "pathPlaceholder": "路径，如 /report/",
-    "openButton": "浏览器",
-    "openBuiltinWeb": "内置 Web",
+    "openButton": "打开",
+    "openBrowserButton": "本机浏览器",
+    "openBuiltinWeb": "桌面标签",
+    "openBeside": "分屏打开",
+    "backToWeb": "返回预览",
     "opening": "连接中…",
     "refresh": "刷新",
     "refreshed": "端口列表已刷新",
@@ -65,13 +69,15 @@
     "close": "关闭"
   },
   "detected": {
-    "title": "检测到的远端服务",
+    "title": "检测到的服务",
     "empty": "暂未检测到监听中的 Web 服务。启动服务后会自动出现在这里，也可以在上方直接输入端口打开。",
     "agentBadge": "Agent",
     "workspaceBadge": "当前工作区",
     "autoBadge": "自动转发",
-    "open": "浏览器",
-    "openBuiltinWeb": "内置 Web",
+    "open": "打开",
+    "openBrowser": "本机浏览器",
+    "openBuiltinWeb": "桌面标签",
+    "openBeside": "分屏",
     "edit": "编辑",
     "ignore": "忽略",
     "restore": "恢复",
@@ -81,6 +87,28 @@
     "ignoredToast": "已忽略该端口",
     "restoredToast": "已恢复该端口",
     "openFailed": "无法打开链接"
+  },
+  "viewer": {
+    "backToPorts": "端口列表",
+    "closeTab": "关闭标签",
+    "back": "后退",
+    "forward": "前进",
+    "reload": "刷新",
+    "go": "前往",
+    "loading": "正在加载",
+    "loadingShort": "加载中…",
+    "loadFailed": "页面加载失败",
+    "retry": "重试",
+    "vpAuto": "自适应",
+    "openBeside": "分屏",
+    "devtools": "调试台",
+    "consoleTab": "Console",
+    "networkTab": "Network",
+    "consoleEmpty": "暂无控制台输出。",
+    "networkEmpty": "暂无网络请求记录。",
+    "copyDiagnostics": "复制诊断日志",
+    "diagnosticsCopied": "已复制诊断日志",
+    "clearLogs": "清空"
   },
   "forwards": {
     "title": "正在转发",

@@ -10,8 +10,6 @@ import {
   parsePairingCode,
 } from "../shared/pairing-code.js";
 import {
-  normalizeOriginPath,
-  previewRouteId,
   type AgentPreviewCandidate,
   type AuthorizedService,
   type AutoConnectBundle,
@@ -22,6 +20,15 @@ import {
   type PortalHostSettings,
   type PortVisibility,
   type StaticPreviewSummary,
+  type WebPageSnapshot,
+  type WebProxyFetchInput,
+  type WebProxyFetchOutput,
+  type WebSseEvent,
+  type WebWsCloseInput,
+  type WebWsSendInput,
+  type WebWsServerEvent,
+  normalizeOriginPath,
+  previewRouteId,
 } from "../shared/types.js";
 import { PortalClientNode } from "./client-node.js";
 import { LocalControllerServer } from "./local-controller.js";
@@ -31,6 +38,7 @@ import { PortalRemoteNode } from "./remote-node.js";
 import { SafeLogger, defaultLogger } from "./redact.js";
 import { normalizeRelayEndpoint } from "./relay-url.js";
 import { SafeStaticServer } from "./safe-static.js";
+import { PortalWebViewerService } from "./web-viewer.js";
 import {
   createRemoteIdentity,
   FilePortalStorage,
@@ -41,7 +49,7 @@ import {
   type PortalStorage,
 } from "./storage.js";
 
-const PLUGIN_VERSION = "1.0.0";
+const PLUGIN_VERSION = "1.1.0";
 
 export interface PortalServiceOptions {
   storage?: PortalStorage;
@@ -75,6 +83,7 @@ export class PortalService {
   #remoteNode: PortalRemoteNode;
   #clientNode: PortalClientNode;
   #localController: LocalControllerServer;
+  #webViewer: PortalWebViewerService;
   #portScanner = new PortScanner();
   #scanTimer: ReturnType<typeof setInterval> | null = null;
   #staticServers = new Map<string, { server: SafeStaticServer; serviceId: string }>();
@@ -198,6 +207,14 @@ export class PortalService {
       enabled: options.enableLocalController ?? true,
       preferredPort: options.localControllerPort,
     });
+
+    this.#webViewer = new PortalWebViewerService({
+      isBlockedPort: (port) => {
+        if (this.#remoteNode.directPort === port) return true;
+        if (this.#localController.port === port) return true;
+        return false;
+      },
+    });
   }
 
   get hostId(): string {
@@ -291,6 +308,7 @@ export class PortalService {
         clearInterval(this.#scanTimer);
         this.#scanTimer = null;
       }
+      this.#webViewer.stop();
       await this.#localController.stop();
       this.#remoteNode.stop();
       await this.#clientNode.stopAll();
@@ -1166,6 +1184,39 @@ export class PortalService {
         hostId: this.#config.hostId!,
         updatedAt: p.createdAt,
       }));
+  }
+
+  async openWebPage(port: number, path?: string): Promise<WebPageSnapshot> {
+    return await this.#webViewer.openPage(port, path);
+  }
+
+  async proxyWebFetch(input: WebProxyFetchInput): Promise<WebProxyFetchOutput> {
+    return await this.#webViewer.proxyFetch(input);
+  }
+
+  subscribeWebSse(
+    port: number,
+    path: string,
+    push: (event: WebSseEvent) => void,
+    signal: AbortSignal,
+  ): () => void {
+    return this.#webViewer.subscribeSse(port, path, push, signal);
+  }
+
+  subscribeWebWs(
+    input: { sessionId: string; port: number; path: string; protocols: string[] },
+    push: (event: WebWsServerEvent) => void,
+    signal: AbortSignal,
+  ): () => void {
+    return this.#webViewer.subscribeWs(input, push, signal);
+  }
+
+  sendWebWs(input: WebWsSendInput): boolean {
+    return this.#webViewer.sendWs(input);
+  }
+
+  closeWebWs(input: WebWsCloseInput): boolean {
+    return this.#webViewer.closeWs(input);
   }
 
   getForwardAccessTokenForTesting(forwardId: string): string | null {

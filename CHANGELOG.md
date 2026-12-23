@@ -4,6 +4,22 @@ All notable changes to **Paseo Portal** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-23
+
+Single-install architecture: install **once** on the remote host and open remote web apps directly inside Paseo Web (`app.paseo.sh`), Desktop, and Mobile with an Enhanced Web Viewer — zero second install on Mac required.
+
+### Added
+- **Enhanced Paseo Web Viewer (`client/web-viewer.tsx` + `server/web-viewer.ts`)**:
+  - Server-side loopback HTML/asset bundler (inlines relative CSS + `url(...)` assets, images/icons, JS, and ES module imports depth 2; handles `gzip`/`deflate`/`br` decompression with zip-bomb cap; follows same-port redirects; enforces strict loopback-only & blocks Portal internal ports).
+  - Real-time RPC Virtual Browser Bridge (`portal.web.open`, `portal.web.fetch`, `portal.web.sse`, `portal.web.ws.subscribe`, `portal.web.ws.send`, `portal.web.ws.close`) proxying `fetch`, `XMLHttpRequest`, streaming `EventSource`/SSE, bidirectional text/binary `WebSocket` (with subprotocol negotiation), dynamic `<img>` relative URLs, `history.pushState`/`replaceState`, local `<a>` navigation, and `console`/runtime error capture inside `<HtmlFrame>`.
+  - Developer browser chrome: multi-port tab bar, Back/Forward/Reload, editable `:port` + `/path` address bar, live HTTP status/latency/`SSE`/`WS` telemetry badge, responsive viewport presets (`Auto` / `1280` / `390`), and a collapsible **DevTools Drawer** (`Console` & `Network`) with 1-click **Copy diagnostics** formatted for pasting straight into Paseo Agent chat.
+  - Dedicated `portal-web` workspace split panel: clicking **Open** in the Composer Pill or running `/ports <port> [path]` opens the live dashboard side-by-side (`beside`) next to the Agent conversation.
+- **Unit tests (`tests/web-viewer.test.ts`)**: covers virtual URL normalization across `about:srcdoc` quirks, full dashboard HTML/CSS/PNG/JS bundling, RPC `fetch`, streaming SSE, bidirectional text/binary WebSocket + subprotocol negotiation, blocked-port and CRLF rejection, redirects, and CSP extraction.
+
+### Changed
+- **Zero-nag single-install UI**: removed the Mac install banner and Mac setup modal from `client/portal-screen.tsx`. Clicking **Open** opens directly in the Enhanced Web Viewer everywhere (`app.paseo.sh`, Desktop, Mobile). Paseo Desktop's native **Desktop Tab** and **Local Browser** forwarding remain as quiet optional secondary actions only when available.
+- **Version bump**: synchronized `1.1.0` across `package.json`, `package-lock.json`, and `PortalService`.
+
 ## [1.0.0] - 2026-12-23
 
 First stable Apache-2.0 open-source release by **zwpride**, delivering zero-config VS Code `PORTS` parity, dual open modes, and a hardened 4-transport engine.

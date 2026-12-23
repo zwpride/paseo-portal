@@ -11,6 +11,16 @@ import {
   PortSchema,
   PortVisibilitySchema,
   UpdatePortalSettingsInputSchema,
+  WebOpenPageInputSchema,
+  WebPageSnapshotSchema,
+  WebProxyFetchInputSchema,
+  WebProxyFetchOutputSchema,
+  WebSseEventSchema,
+  WebSseSubscribeInputSchema,
+  WebWsCloseInputSchema,
+  WebWsSendInputSchema,
+  WebWsServerEventSchema,
+  WebWsSubscribeInputSchema,
 } from "./types.js";
 
 export const getPortalState = defineRpc({
@@ -275,6 +285,46 @@ export const bridgeClose = defineRpc({
   input: z.object({
     sessionId: z.string().min(1).max(128),
   }),
+  output: z.object({
+    ok: z.boolean(),
+  }),
+});
+
+export const webOpenPage = defineRpc({
+  name: "portal.web.open",
+  input: WebOpenPageInputSchema,
+  output: WebPageSnapshotSchema,
+});
+
+export const webProxyFetch = defineRpc({
+  name: "portal.web.fetch",
+  input: WebProxyFetchInputSchema,
+  output: WebProxyFetchOutputSchema,
+});
+
+export const webSubscribeSse = defineSubscription({
+  name: "portal.web.sse",
+  input: WebSseSubscribeInputSchema,
+  event: WebSseEventSchema,
+});
+
+export const webWsSubscribe = defineSubscription({
+  name: "portal.web.ws.subscribe",
+  input: WebWsSubscribeInputSchema,
+  event: WebWsServerEventSchema,
+});
+
+export const webWsSend = defineRpc({
+  name: "portal.web.ws.send",
+  input: WebWsSendInputSchema,
+  output: z.object({
+    ok: z.boolean(),
+  }),
+});
+
+export const webWsClose = defineRpc({
+  name: "portal.web.ws.close",
+  input: WebWsCloseInputSchema,
   output: z.object({
     ok: z.boolean(),
   }),
