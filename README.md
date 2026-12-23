@@ -1,33 +1,43 @@
 # Paseo Portal
 
-**零配置、免配对的 VS Code 式 Paseo 端口转发插件。**
+**对齐完整 VS Code Port Forwarding (`PORTS` 面板) 体验的 Paseo 插件。**
 
-自动扫描远端主机正在监听的 Web/实验服务，自动兼容 **Tailscale / LAN 直连、SSH、Paseo Relay 与 Paseo 原生二进制 RPC** 全部连接方式。只要 Paseo 连通，开箱即用，一键在 Mac 本机浏览器流畅操作图表、接收 SSE 与双向 WebSocket。
+零配置、免配对、自动发现远端 Web/实验服务并探测网页 `<title>` 与 HTTP 状态码；支持 **Paseo 内置 `Web` 标签页免安装直连** 和 **Mac 本机真实端口映射（同号优先 + 局域网共享 + 多通道加密传输）**，并深度集成工作区分屏面板、侧边栏端口徽章、聊天输入框胶囊与 `/ports` 命令。
 
 - **开源协议**：[Apache-2.0](LICENSE)（独立洁净室实现，详见 [NOTICE](NOTICE)）
-- **版本**：`0.2.0`（要求 Paseo `>=0.22.0`）
+- **版本**：`0.3.0`（要求 Paseo `>=0.22.0`）
 - **文档导航**：[架构设计](docs/ARCHITECTURE.md) · [安装与运维](docs/INSTALL_AND_OPERATIONS.md) · [应用兼容性](docs/APP_COMPATIBILITY.md) · [验收与基准报告](docs/ACCEPTANCE_REPORT.md)
 
 ---
 
-## 核心特性（v0.2.0 零配置升级）
+## 核心特性（v0.3.0）
 
-1. **零配置、免配对**：无需手动开启 Relay 共享、无需复制粘贴配对码、无需手动添加端口白名单、无需选择静态目录。两端安装插件后开箱即用。
-2. **全通道自动协商**：
-   - **`Direct / Tailscale`**：优先走 Tailscale（`100.64.0.0/10`）或局域网直连（Noise NK 端到端加密，绕过 HTTP 代理，毫秒级延迟）。
-   - **`SSH`**：复用已配置的 `ssh://` 主机目标建立管道隧道（无需远端开放防火墙端口）。
-   - **`Paseo Relay`**：自动回退 `wss://relay.paseo.sh:443/ws`（Noise NK 端到端加密，自动适配 `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`）。
-   - **`Paseo RPC`**：极度受限的内网/跳板机环境下自动启用 Paseo 原生二进制 RPC 桥接兜底。
-3. **自动发现远端端口**：像 VS Code **Ports** 面板一样，自动扫描并标注远端监听中的 `实验对比面板`、`JupyterLab`、`Vite`、`Streamlit`、`TensorBoard`、`Gradio`、`FastAPI/Uvicorn`、`Next.js`、`Nginx` 等服务（自动过滤 SSH、Paseo daemon 与插件自身端口），同时支持 `127.0.0.1` -> `::1` 自动回退。
-4. **单页极简体验**：无论在 Paseo 左上角停留在 **`Portal · develop`（远端）** 还是 **`Portal · Mac`（本机）**，均直接展示自动检测到的服务与快速打开栏，点击 **「打开」** 即可在 Mac 本机浏览器访问 `http://127.0.0.1:<freePort>/...`。
+1. **双模式一键打开（内置 `Web` 免安装 + 系统浏览器）**：
+   - **「内置 Web」**：直接调用 Paseo Desktop 原生工作区 `Web` 标签页（内置 `networkTunnel`），**即使 Mac 未安装插件也能秒开远端服务**。
+   - **「浏览器」**：在 Mac 本机绑定真实端口（Chrome / Safari / Arc / `curl` / 本地脚本均可直接访问）。
+2. **VS Code 同号本地端口优先 + 动态改端口**：
+   - 默认优先绑定与远端相同的端口号（如 `8000 -> 127.0.0.1:8000`），双栈检测 `127.0.0.1` 与 `[::1]` 冲突并自动无感避让；支持随时 **「编辑」** 指定任意本地端口并实时重绑。
+3. **自动探测网页 `<title>`、协议与端口属性管理**：
+   - 轻量探测 HTTP 状态码与 HTML `<title>`（带 30 秒缓存、750ms 超时与 16 KiB 截断保护），自定义脚本也能直接显示真实网页标题。
+   - 支持单端口 **重命名标签、默认路径、自动转发、忽略/恢复**，以及全局 **「自动转发新端口」** 开关与新端口上线 Toast 提示。
+4. **可见范围切换（`本机私有` ↔ `局域网共享`）**：
+   - 默认严格绑定 `127.0.0.1`（`private`）；一键切到 **`lan`**（`0.0.0.0`）后自动生成带鉴权令牌的局域网/Tailscale 链接，且非回环访问**强制校验会话鉴权**，方便手机/平板扫码预览。
+5. **实时流量与延迟监控**：
+   - 在已转发条目下实时显示通道类型（`Direct / Tailscale`、`SSH`、`Paseo Relay`、`Paseo RPC`）、最近 HTTP 状态码、首字节耗时（ms）、活跃请求/WS 连接数及累计流量。
+6. **工作区深度联动**：
+   - **分屏 `Ports` 面板**（可与 `Agent` / `Terminal` / `Web` 并排显示，也可放进 Explorer）
+   - **侧边栏工作区端口徽章**（如 `:18000`）
+   - **输入框上方快捷胶囊**（一键预览当前工作区服务）
+   - **`/ports` 斜杠命令**（快速打开当前工作区右侧 `Ports` 分屏面板）
 
 ---
 
-## 连接架构图
+## 全通道架构图
 
 ```mermaid
 flowchart LR
-  B["Mac 浏览器 (127.0.0.1:freePort)"] -- "HTTP / SSE / WebSocket" --> C["Mac 插件 PortalClientNode"]
+  B["Mac 浏览器 / 局域网设备"] -- "HTTP / SSE / WebSocket (默认同号 127.0.0.1:P)" --> C["Mac 插件 PortalClientNode"]
+  WTab["Paseo Desktop 内置 Web 标签页"] -. "原生 networkTunnel（免装 Mac 插件）" .-> S
   C -- "1. Tailscale / LAN 直连 (Noise NK)" --> S["Linux 插件 PortalRemoteNode"]
   C -- "2. SSH stdio 隧道 (Noise NK)" --> S
   C -- "3. Paseo Relay (Noise NK, wss://)" --> S
@@ -39,8 +49,6 @@ flowchart LR
 
 ## 安装与使用
 
-### 1. 在远端 Linux 和 Mac 两端安装插件（每台机器一次）
-
 ```bash
 # 从 GitHub 安装
 paseo plugin install git:zwpride/paseo-portal
@@ -50,29 +58,9 @@ paseo plugin install /path/to/paseo-portal
 paseo plugin ls
 ```
 
-### 2. 开箱即用
-
-1. 在 Mac Paseo 侧边栏打开 **Portal**（无需切换回本机，直接停留在远端主机页面即可）。
-2. 页面会自动列出远端正在监听的 Web/实验服务（例如 `:18000 实验对比面板 /report/`）。
-3. 点击 **「打开」**（或在上方输入任意端口与路径后点击 **「打开」**），插件自动挑选最快可用通道并在 Mac 默认浏览器打开本地地址。
-
-> [!NOTE]
-> 高级选项（自定义 Relay 地址、开关本机会话校验、自动打开浏览器）已收纳在 **Settings → Portal** 中，日常使用无需调整。
-
----
-
-## 可直接交给远端 Agent 的网页生成提示词
-
-```text
-请在当前工作区创建一个用于对比实验结果的轻量 Web 面板，要求兼容 Paseo Portal 本地端口转发：
-
-1. 仅绑定远端回环地址 `127.0.0.1`（或 `localhost`）。
-2. 页面放在 `/report/` 路径下，所有 CSS、JS、图片、API 请求都使用相对路径（如 `./styles.css`、`./app.js`、`../api/experiments`）。
-3. SSE 使用相对路径 `new EventSource("../api/events")`，WebSocket 基于当前页面地址动态构造（`(location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws"`），不要硬编码远端 IP 或固定端口。
-4. 图表渲染（推荐 Canvas）、缩放、平移、实验切换和表格筛选都在浏览器本地内存中完成。
-5. 安全边界：只暴露明确的静态资源和白名单 JSON API，拒绝 `..` 与越界符号链接。
-6. 启动服务后它会自动出现在 Paseo Portal 的「检测到的远端服务」列表中；如果环境提供 `portal_register_preview` 工具，也可调用它标注标题和 `/report/` 路径。
-```
+- **仅需在 Paseo 内置 `Web` 标签页预览**：只需在远端 Linux 安装本插件，点「内置 Web」即可秒开。
+- **需在外部 Chrome / Safari / `curl` 访问本机端口**：在 Mac 与远端 Linux 两端都安装本插件，零配对、开箱即用。
+- 高级配置（自定义 Relay、本地会话校验、自动转发新端口、新端口提示）位于 **Settings → Portal**。
 
 ---
 
@@ -82,7 +70,7 @@ paseo plugin ls
 npm install
 npm run typecheck
 npm run check:bundles
-npm test                      # 包含零配置多通道、IPv6回退、端口扫描、本地控制器安全与 A1-A8 端到端测试
+npm test                      # 全量单测、安全测试、多通道测试与 v0.3.0 VS Code Ports 专项测试
 npm run demo:generate         # 生成可重复合成实验数据
 PORT=18000 npm run demo:start # 启动示例实验面板
 npm run verify:real-relay     # 真实 Paseo Relay 端到端验收（A1-A8）

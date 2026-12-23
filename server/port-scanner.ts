@@ -3,8 +3,13 @@ import { readdir, readFile, readlink } from "node:fs/promises";
 import { platform } from "node:os";
 import { basename } from "node:path";
 import { promisify } from "node:util";
-import type { AgentPreviewCandidate, DetectedPortService } from "../shared/types.js";
+import type {
+  AgentPreviewCandidate,
+  DetectedPortService,
+  PortAttributeRule,
+} from "../shared/types.js";
 import { normalizeOriginPath } from "../shared/types.js";
+import { PortProber } from "./port-probe.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -366,8 +371,15 @@ function shouldIgnoreListener(raw: RawListener, excludedPorts: Set<number>): boo
   return false;
 }
 
+function isGenericLabel(label: string, processName: string): boolean {
+  if (/^Port \d+$/.test(label)) return true;
+  if (label === processName) return true;
+  return /^(python3?|node|tsx|bun|deno|ruby|go|java|uvicorn|service)(\s+\([^)]+\))?$/i.test(label);
+}
+
 export class PortScanner {
   #lastSnapshot: DetectedPortService[] = [];
+  #prober = new PortProber();
 
   get lastSnapshot(): DetectedPortService[] {
     return this.#lastSnapshot;
@@ -376,6 +388,8 @@ export class PortScanner {
   async scanNow(
     excludedPorts: Set<number>,
     agentPreviews: AgentPreviewCandidate[] = [],
+    attributes: PortAttributeRule[] = [],
+    hostKey = "self",
   ): Promise<DetectedPortService[]> {
     const rawList =
       platform() === "darwin"
@@ -383,6 +397,13 @@ export class PortScanner {
         : platform() === "linux"
           ? await scanLinuxProc()
           : [];
+
+    const attrByPort = new Map<number, PortAttributeRule>();
+    for (const rule of attributes) {
+      if (rule.key === hostKey || rule.key === "self" || rule.key.endsWith(`:${rule.port}`)) {
+        attrByPort.set(rule.port, rule);
+      }
+    }
 
     const byPort = new Map<number, DetectedPortService>();
 
@@ -398,6 +419,7 @@ export class PortScanner {
         workspaceId: preview.workspaceId,
         cwd: preview.workspaceCwd.slice(0, 500),
         source: "agent",
+        protocol: "http",
       });
     }
 
@@ -421,10 +443,40 @@ export class PortScanner {
         framework: classified.framework,
         cwd: raw.cwd ? raw.cwd.slice(0, 500) : undefined,
         source: "scan",
+        protocol: "unknown",
       });
     }
 
+    // Apply user port attributes before probing so custom defaultPath is used for <title> sniffing.
+    for (const [port, svc] of byPort) {
+      const rule = attrByPort.get(port);
+      if (rule) {
+        if (rule.defaultPath) svc.defaultPath = normalizeOriginPath(rule.defaultPath);
+        if (rule.label) svc.label = rule.label.slice(0, 120);
+        if (rule.autoForward !== undefined) svc.autoForward = rule.autoForward;
+        if (rule.ignored !== undefined) svc.ignored = rule.ignored;
+      }
+    }
+
+    // Probe non-ignored services in parallel (cached 30s, 750ms timeout, max 16 KiB HTML read).
+    const entriesToProbe = Array.from(byPort.values()).filter((svc) => !svc.ignored).slice(0, 24);
+    await Promise.all(
+      entriesToProbe.map(async (svc) => {
+        const probe = await this.#prober.probe(svc.port, svc.defaultPath);
+        svc.protocol = probe.protocol;
+        svc.httpStatus = probe.httpStatus;
+        if (probe.pageTitle) {
+          svc.pageTitle = probe.pageTitle;
+          const rule = attrByPort.get(svc.port);
+          if (!rule?.label && svc.source !== "agent" && isGenericLabel(svc.label, svc.processName)) {
+            svc.label = probe.pageTitle.slice(0, 120);
+          }
+        }
+      }),
+    );
+
     const sorted = Array.from(byPort.values()).sort((a, b) => {
+      if (Boolean(a.ignored) !== Boolean(b.ignored)) return a.ignored ? 1 : -1;
       if (a.source !== b.source) return a.source === "agent" ? -1 : 1;
       return a.port - b.port;
     });
@@ -447,7 +499,12 @@ export function areDetectedPortsEqual(
       x.label !== y.label ||
       x.defaultPath !== y.defaultPath ||
       x.source !== y.source ||
-      x.framework !== y.framework
+      x.framework !== y.framework ||
+      x.protocol !== y.protocol ||
+      x.httpStatus !== y.httpStatus ||
+      x.pageTitle !== y.pageTitle ||
+      Boolean(x.autoForward) !== Boolean(y.autoForward) ||
+      Boolean(x.ignored) !== Boolean(y.ignored)
     ) {
       return false;
     }

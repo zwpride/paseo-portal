@@ -108,6 +108,12 @@ export type WorkspacePreviewMetadata = z.infer<typeof WorkspacePreviewMetadataSc
 export const TransportKindSchema = z.enum(["direct", "ssh", "relay", "paseo-rpc"]);
 export type TransportKind = z.infer<typeof TransportKindSchema>;
 
+export const PortVisibilitySchema = z.enum(["private", "lan"]);
+export type PortVisibility = z.infer<typeof PortVisibilitySchema>;
+
+export const DetectedProtocolSchema = z.enum(["http", "https", "tcp", "unknown"]);
+export type DetectedProtocol = z.infer<typeof DetectedProtocolSchema>;
+
 export const DetectedPortServiceSchema = z.object({
   port: PortSchema,
   processName: z.string().min(1).max(120),
@@ -118,8 +124,23 @@ export const DetectedPortServiceSchema = z.object({
   workspaceId: z.string().min(1).optional(),
   cwd: z.string().max(512).optional(),
   source: z.enum(["scan", "agent"]),
+  protocol: DetectedProtocolSchema.default("unknown"),
+  httpStatus: z.number().int().nullable().optional(),
+  pageTitle: z.string().max(160).optional(),
+  autoForward: z.boolean().optional(),
+  ignored: z.boolean().optional(),
 });
 export type DetectedPortService = z.infer<typeof DetectedPortServiceSchema>;
+
+export const PortAttributeRuleSchema = z.object({
+  key: z.string().min(1).max(200),
+  port: PortSchema,
+  label: z.string().min(1).max(120).optional(),
+  defaultPath: OriginPathSchema.optional(),
+  autoForward: z.boolean().optional(),
+  ignored: z.boolean().optional(),
+});
+export type PortAttributeRule = z.infer<typeof PortAttributeRuleSchema>;
 
 export const AutoConnectBundleSchema = z.object({
   v: z.literal(2),
@@ -192,12 +213,16 @@ export const ForwardEntryStateSchema = z.object({
   localOrigin: z.string().nullable(),
   openUrl: z.string().nullable(),
   copyUrl: z.string().nullable(),
+  visibility: PortVisibilitySchema.default("private"),
+  lanShareUrl: z.string().nullable().default(null),
   enabled: z.boolean(),
   activeTransport: TransportKindSchema.nullable().default(null),
   status: ForwardStatusSchema,
   fault: PortalFaultSchema.nullable(),
   activeStreams: z.number().int().min(0),
   activeWebSockets: z.number().int().min(0),
+  lastHttpStatus: z.number().int().nullable().default(null),
+  lastLatencyMs: z.number().int().nullable().default(null),
   bytesIn: z.number().int().min(0),
   bytesOut: z.number().int().min(0),
 });
@@ -236,6 +261,8 @@ export const PortalHostSettingsSchema = z.object({
   relayUseTls: z.boolean(),
   requireLocalAuth: z.boolean(),
   defaultAutoOpen: z.boolean(),
+  autoForwardNewPorts: z.boolean().default(false),
+  notifyOnNewPort: z.boolean().default(true),
 });
 export type PortalHostSettings = z.infer<typeof PortalHostSettingsSchema>;
 
@@ -247,6 +274,7 @@ export const PortalFullStateSchema = z.object({
   localControllerPort: z.number().int().nullable().default(null),
   directPort: z.number().int().nullable().default(null),
   detectedPorts: z.array(DetectedPortServiceSchema).default([]),
+  portAttributes: z.array(PortAttributeRuleSchema).default([]),
   settings: PortalHostSettingsSchema,
   forwards: z.array(ForwardEntryStateSchema),
   pairedHosts: z.array(PairedRemoteHostSchema),

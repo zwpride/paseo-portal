@@ -1,7 +1,11 @@
 {
   "nav": {
     "title": "Portal",
-    "command": "打开 Portal 端口转发"
+    "command": "打开 Portal 端口转发",
+    "panelTitle": "端口 (Ports)",
+    "badgeTitle": "监听端口",
+    "pillTitle": "工作区端口",
+    "slashDescription": "打开工作区 Ports 面板或快速打开指定端口"
   },
   "settings": {
     "title": "Portal",
@@ -9,16 +13,20 @@
     "relayEndpoint": "Relay 中继地址",
     "relayEndpointHint": "当 Tailscale/LAN 直连与 SSH 不可用时自动回退到该 Paseo Relay（默认 relay.paseo.sh:443）。",
     "relayTls": "启用 TLS（wss://）",
-    "securitySection": "本机安全",
+    "securitySection": "本机安全与自动化",
     "requireAuth": "启用本机会话校验",
-    "requireAuthHint": "通过 Host、Origin 与 HttpOnly 会话 Cookie 保护本地回环端口。",
+    "requireAuthHint": "通过 Host、Origin 与 HttpOnly 会话 Cookie 保护本地端口（局域网共享始终强制校验）。",
     "autoOpen": "创建后自动打开浏览器",
     "autoOpenHint": "点击打开后自动在系统默认浏览器打开转发地址。",
+    "autoForwardNewPorts": "自动转发新检测到的 HTTP 端口",
+    "autoForwardNewPortsHint": "对齐 VS Code Auto Forward：发现新 Web 服务时自动建立本机回环映射。",
+    "notifyOnNewPort": "发现新端口时显示提示",
+    "notifyOnNewPortHint": "扫描到新的监听端口时在界面弹出轻量提示。",
     "save": "保存设置",
     "saved": "设置已保存"
   },
   "banner": {
-    "installMacHint": "已自动发现远端服务。请在 Mac 本机安装一次 Paseo Portal（免配对、免配置），即可直接一键转发到 Mac 浏览器。",
+    "installMacHint": "已自动发现远端服务。在 Paseo Desktop 中可直接点「内置 Web」免安装秒开；如需外部 Chrome / curl 访问本机端口，请在 Mac 安装一次 Paseo Portal。",
     "copyInstallCmd": "复制 Mac 安装命令",
     "installCmdCopied": "已复制 Mac 安装命令",
     "recheckLocal": "重新检测"
@@ -27,25 +35,41 @@
     "title": "快速打开远端服务",
     "portPlaceholder": "端口，如 8000",
     "pathPlaceholder": "路径，如 /report/",
-    "openButton": "打开",
+    "openButton": "浏览器",
+    "openBuiltinWeb": "内置 Web",
     "opening": "打开中...",
-    "refresh": "刷新端口",
+    "refresh": "刷新",
+    "autoForwardOn": "自动转发: 开",
+    "autoForwardOff": "自动转发: 关",
     "noRemoteHost": "未发现其他在线远端主机。请先在左上角切换到远端主机或确保远端已安装 Portal。"
   },
   "detected": {
     "title": "检测到的远端服务",
     "empty": "暂未检测到监听中的 Web 服务。启动服务后会自动出现在这里，也可以在上方直接输入端口打开。",
     "agentBadge": "Agent",
-    "open": "打开",
-    "forwardedPrefix": "本地"
+    "workspaceBadge": "当前工作区",
+    "autoBadge": "自动转发",
+    "open": "浏览器",
+    "openBuiltinWeb": "内置 Web",
+    "edit": "编辑",
+    "ignore": "忽略",
+    "restore": "恢复",
+    "ignoredTitle": "已忽略的端口",
+    "forwardedPrefix": "本地",
+    "newPortToast": "检测到新服务"
   },
   "forwards": {
     "title": "正在转发",
     "empty": "暂无活跃转发。点击任意检测到的服务或输入端口即可立即打开。",
-    "open": "打开",
-    "openInApp": "内置浏览器",
+    "open": "浏览器",
+    "openInApp": "内置 Web",
     "copy": "复制地址",
+    "copyLan": "复制局域网链接",
     "copied": "已复制本地地址",
+    "copiedLan": "已复制局域网共享链接（含鉴权）",
+    "visibilityPrivate": "本机私有",
+    "visibilityLan": "局域网共享",
+    "edit": "编辑",
     "reconnect": "重连",
     "stop": "停止",
     "remove": "移除",
@@ -54,6 +78,23 @@
     "statusReconnecting": "连接中",
     "statusStopped": "已停止",
     "statusError": "异常"
+  },
+  "editModal": {
+    "title": "编辑端口设置",
+    "label": "显示名称",
+    "labelPlaceholder": "例如：实验对比面板",
+    "path": "默认路径",
+    "pathPlaceholder": "/report/",
+    "localPort": "本地绑定端口（0 表示优先同号）",
+    "localPortPlaceholder": "0（自动优先同号端口）",
+    "autoForward": "发现时自动转发此端口",
+    "save": "保存",
+    "cancel": "取消"
+  },
+  "pill": {
+    "popoverTitle": "工作区运行中的服务",
+    "openPanel": "打开 Ports 面板",
+    "empty": "当前工作区暂未检测到监听端口"
   },
   "transport": {
     "direct": "Direct / Tailscale",

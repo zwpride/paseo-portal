@@ -9,6 +9,7 @@ import {
   PairedRemoteHostSchema,
   PortalFullStateSchema,
   PortSchema,
+  PortVisibilitySchema,
 } from "./types.js";
 
 export const getPortalState = defineRpc({
@@ -30,6 +31,8 @@ export const updatePortalSettings = defineRpc({
     relayUseTls: z.boolean().optional(),
     requireLocalAuth: z.boolean().optional(),
     defaultAutoOpen: z.boolean().optional(),
+    autoForwardNewPorts: z.boolean().optional(),
+    notifyOnNewPort: z.boolean().optional(),
   }),
   output: PortalFullStateSchema,
 });
@@ -72,6 +75,7 @@ export const openForward = defineRpc({
     path: OriginPathSchema.default("/"),
     name: z.string().max(120).optional(),
     preferredLocalPort: OptionalLocalPortSchema.default(0),
+    visibility: PortVisibilitySchema.default("private"),
   }),
   output: z.object({
     forward: ForwardEntryStateSchema,
@@ -80,6 +84,36 @@ export const openForward = defineRpc({
     reused: z.boolean(),
     state: PortalFullStateSchema,
   }),
+});
+
+export const updateForward = defineRpc({
+  name: "portal.forwards.update",
+  input: z.object({
+    id: z.string().min(1),
+    preferredLocalPort: OptionalLocalPortSchema.optional(),
+    visibility: PortVisibilitySchema.optional(),
+    path: OriginPathSchema.optional(),
+    name: z.string().max(120).optional(),
+  }),
+  output: z.object({
+    forward: ForwardEntryStateSchema,
+    launchUrl: z.string().nullable(),
+    displayUrl: z.string().nullable(),
+    state: PortalFullStateSchema,
+  }),
+});
+
+export const setPortAttribute = defineRpc({
+  name: "portal.ports.set-attribute",
+  input: z.object({
+    hostKey: z.string().min(1).max(160).default("self"),
+    port: PortSchema,
+    label: z.string().max(120).nullable().optional(),
+    defaultPath: OriginPathSchema.nullable().optional(),
+    autoForward: z.boolean().optional(),
+    ignored: z.boolean().optional(),
+  }),
+  output: PortalFullStateSchema,
 });
 
 export const stopForward = defineRpc({

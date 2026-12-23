@@ -40,19 +40,25 @@ export function buildLocalLaunchUrl(
   targetPath: string,
   auth: LocalAuthState,
   requireLocalAuth: boolean,
-): { displayUrl: string; launchUrl: string } {
+  options?: { visibility?: "private" | "lan"; lanHost?: string | null },
+): { displayUrl: string; launchUrl: string; lanShareUrl: string | null } {
   const cleanPath = normalizeOriginPath(targetPath);
   const displayUrl = `http://127.0.0.1:${localPort}${cleanPath}`;
-  if (!requireLocalAuth) {
-    return { displayUrl, launchUrl: displayUrl };
-  }
   const params = new URLSearchParams({
     token: auth.localAccessToken,
     next: cleanPath,
   });
+  const authUrl = (originHost: string) =>
+    `http://${originHost}:${localPort}${PORTAL_AUTH_PATH}?${params.toString()}`;
+  const launchUrl = requireLocalAuth ? authUrl("127.0.0.1") : displayUrl;
+  const lanShareUrl =
+    options?.visibility === "lan" && options.lanHost
+      ? authUrl(options.lanHost)
+      : null;
   return {
     displayUrl,
-    launchUrl: `http://127.0.0.1:${localPort}${PORTAL_AUTH_PATH}?${params.toString()}`,
+    launchUrl,
+    lanShareUrl,
   };
 }
 
@@ -69,14 +75,20 @@ export function validateLocalIngressRequest(
     auth: LocalAuthState;
     requireLocalAuth: boolean;
     isWebSocket?: boolean;
+    visibility?: "private" | "lan";
+    allowedLanHosts?: ReadonlySet<string>;
   },
 ): LocalIngressDecision {
   const hostHeader = firstHeaderValue(req.headers, "host");
-  const allowedHosts = new Set([
-    `127.0.0.1:${options.localPort}`,
-    `localhost:${options.localPort}`,
-  ]);
-  if (!hostHeader || !allowedHosts.has(hostHeader.toLowerCase())) {
+  const lowerHost = hostHeader?.toLowerCase() ?? "";
+  const isLoopbackHost =
+    lowerHost === `127.0.0.1:${options.localPort}` ||
+    lowerHost === `localhost:${options.localPort}`;
+  const isAllowedLanHost =
+    options.visibility === "lan" &&
+    Boolean(options.allowedLanHosts?.has(lowerHost));
+
+  if (!hostHeader || (!isLoopbackHost && !isAllowedLanHost)) {
     return {
       kind: "reject",
       statusCode: 403,
@@ -86,11 +98,16 @@ export function validateLocalIngressRequest(
 
   const originHeader = firstHeaderValue(req.headers, "origin");
   if (originHeader !== undefined) {
-    const allowedOrigins = new Set([
-      `http://127.0.0.1:${options.localPort}`,
-      `http://localhost:${options.localPort}`,
-    ]);
-    if (!allowedOrigins.has(originHeader.toLowerCase())) {
+    const lowerOrigin = originHeader.toLowerCase();
+    const loopbackAllowed =
+      lowerOrigin === `http://127.0.0.1:${options.localPort}` ||
+      lowerOrigin === `http://localhost:${options.localPort}`;
+    let lanOriginAllowed = false;
+    if (options.visibility === "lan" && options.allowedLanHosts && lowerOrigin.startsWith("http://")) {
+      const originHostPort = lowerOrigin.slice("http://".length);
+      lanOriginAllowed = options.allowedLanHosts.has(originHostPort);
+    }
+    if (!loopbackAllowed && !lanOriginAllowed) {
       return {
         kind: "reject",
         statusCode: 403,
@@ -139,7 +156,8 @@ export function validateLocalIngressRequest(
     return { kind: "auth-handled" };
   }
 
-  if (options.requireLocalAuth) {
+  // LAN hosts always enforce session auth, even if local loopback auth is toggled off.
+  if (options.requireLocalAuth || !isLoopbackHost) {
     const tokenHeader = firstHeaderValue(req.headers, "x-paseo-portal-token");
     const cookieHeader = firstHeaderValue(req.headers, "cookie");
     const sidCookie = parseCookieValue(cookieHeader, PORTAL_SESSION_COOKIE_NAME);

@@ -122,6 +122,16 @@ export default function contribute(server: PluginServerContext) {
     return service.openForward(input);
   });
 
+  server.handle(Rpc.updateForward, async (input) => {
+    await ready;
+    return service.updateForward(input);
+  });
+
+  server.handle(Rpc.setPortAttribute, async (input) => {
+    await ready;
+    return service.setPortAttribute(input);
+  });
+
   server.handle(Rpc.stopForward, async (input) => {
     await ready;
     return service.stopForward(input.id);

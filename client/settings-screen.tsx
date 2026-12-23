@@ -23,6 +23,8 @@ export function PortalSettingsScreen({ theme, layout }: PluginSurfaceProps) {
   const [useTls, setUseTls] = useState(true);
   const [requireAuth, setRequireAuth] = useState(true);
   const [autoOpen, setAutoOpen] = useState(true);
+  const [autoForwardNewPorts, setAutoForwardNewPorts] = useState(false);
+  const [notifyOnNewPort, setNotifyOnNewPort] = useState(true);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -32,6 +34,8 @@ export function PortalSettingsScreen({ theme, layout }: PluginSurfaceProps) {
         setUseTls(state.settings.relayUseTls);
         setRequireAuth(state.settings.requireLocalAuth);
         setAutoOpen(state.settings.defaultAutoOpen);
+        setAutoForwardNewPorts(Boolean(state.settings.autoForwardNewPorts));
+        setNotifyOnNewPort(state.settings.notifyOnNewPort ?? true);
         setLoaded(true);
       })
       .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));
@@ -72,6 +76,18 @@ export function PortalSettingsScreen({ theme, layout }: PluginSurfaceProps) {
               value={autoOpen}
               onValueChange={setAutoOpen}
             />
+            <SettingsSwitch
+              label={t("settings.autoForwardNewPorts")}
+              hint={t("settings.autoForwardNewPortsHint")}
+              value={autoForwardNewPorts}
+              onValueChange={setAutoForwardNewPorts}
+            />
+            <SettingsSwitch
+              label={t("settings.notifyOnNewPort")}
+              hint={t("settings.notifyOnNewPortHint")}
+              value={notifyOnNewPort}
+              onValueChange={setNotifyOnNewPort}
+            />
             <SettingsAction
               label={t("settings.save")}
               actionLabel={t("settings.save")}
@@ -81,6 +97,8 @@ export function PortalSettingsScreen({ theme, layout }: PluginSurfaceProps) {
                   relayUseTls: useTls,
                   requireLocalAuth: requireAuth,
                   defaultAutoOpen: autoOpen,
+                  autoForwardNewPorts,
+                  notifyOnNewPort,
                 })
                   .then(() => toast.show(t("settings.saved"), { variant: "success" }))
                   .catch((err) => toast.error(err instanceof Error ? err.message : String(err)));

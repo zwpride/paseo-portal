@@ -17,8 +17,10 @@ import {
   type AutoConnectBundle,
   type DetectedPortService,
   type PairedRemoteHost,
+  type PortAttributeRule,
   type PortalFullState,
   type PortalHostSettings,
+  type PortVisibility,
   type StaticPreviewSummary,
 } from "../shared/types.js";
 import { PortalClientNode } from "./client-node.js";
@@ -39,7 +41,7 @@ import {
   type PortalStorage,
 } from "./storage.js";
 
-const PLUGIN_VERSION = "0.2.0";
+const PLUGIN_VERSION = "0.3.0";
 
 export interface PortalServiceOptions {
   storage?: PortalStorage;
@@ -109,6 +111,8 @@ export class PortalService {
         relayUseTls: this.#defaultRelayUseTls,
         requireLocalAuth: true,
         defaultAutoOpen: true,
+        autoForwardNewPorts: false,
+        notifyOnNewPort: true,
       };
       dirty = true;
     }
@@ -417,6 +421,7 @@ export class PortalService {
       this.#clientNode.registerHost(entry, bundle.detectedPorts);
       this.#clientNode.updateHostDetectedPorts(entry.id, bundle.detectedPorts);
       updatedIds.push(entry.id);
+      await this.#maybeAutoForward(entry.id, bundle.hostId, bundle.detectedPorts);
     }
 
     if (updatedIds.length > 0) {
@@ -480,6 +485,7 @@ export class PortalService {
       localControllerPort: this.#localController.port,
       directPort: this.#remoteNode.directPort,
       detectedPorts: this.#portScanner.lastSnapshot,
+      portAttributes: this.#config.portAttributes ?? [],
       settings,
       forwards: this.#clientNode.getForwardStates(this.#config.forwards ?? []),
       pairedHosts: this.#clientNode.getPairedHostStates(),
@@ -522,6 +528,8 @@ export class PortalService {
       relayUseTls: nextUseTls,
       requireLocalAuth: patch.requireLocalAuth ?? current.requireLocalAuth,
       defaultAutoOpen: patch.defaultAutoOpen ?? current.defaultAutoOpen,
+      autoForwardNewPorts: patch.autoForwardNewPorts ?? current.autoForwardNewPorts ?? false,
+      notifyOnNewPort: patch.notifyOnNewPort ?? current.notifyOnNewPort ?? true,
     };
     this.#saveConfig();
     if (relayChanged && this.#config.sharingEnabled) {
@@ -598,6 +606,7 @@ export class PortalService {
     path?: string;
     name?: string;
     preferredLocalPort?: number;
+    visibility?: PortVisibility;
   }): Promise<{
     forward: PortalFullState["forwards"][number];
     launchUrl: string | null;
@@ -613,6 +622,7 @@ export class PortalService {
     if (!this.#config.forwards) this.#config.forwards = [];
     const defaultPath = normalizeOriginPath(input.path);
     const label = input.name?.trim() || `Port ${input.remotePort}`;
+    const visibility = input.visibility ?? "private";
     let cfg = this.#config.forwards.find(
       (f) => f.hostRefId === input.hostRefId && f.remotePort === input.remotePort,
     );
@@ -620,6 +630,7 @@ export class PortalService {
       cfg.defaultPath = defaultPath;
       cfg.name = label;
       cfg.enabled = true;
+      cfg.visibility = visibility;
       if (input.preferredLocalPort !== undefined && input.preferredLocalPort > 0) {
         cfg.preferredLocalPort = input.preferredLocalPort;
       }
@@ -631,6 +642,7 @@ export class PortalService {
         remotePort: input.remotePort,
         defaultPath,
         preferredLocalPort: input.preferredLocalPort ?? 0,
+        visibility,
         enabled: true,
       };
       this.#config.forwards.push(cfg);
@@ -647,6 +659,122 @@ export class PortalService {
       reused: opened.reused,
       state,
     };
+  }
+
+  async updateForward(input: {
+    id: string;
+    preferredLocalPort?: number;
+    visibility?: PortVisibility;
+    path?: string;
+    name?: string;
+  }): Promise<{
+    forward: PortalFullState["forwards"][number];
+    launchUrl: string | null;
+    displayUrl: string | null;
+    state: PortalFullState;
+  }> {
+    const cfg = (this.#config.forwards ?? []).find((f) => f.id === input.id);
+    if (!cfg) {
+      throw new PortalCodedError("HOST_UNPAIRED", "Forward entry not found.", false);
+    }
+    if (input.preferredLocalPort !== undefined) cfg.preferredLocalPort = input.preferredLocalPort;
+    if (input.visibility !== undefined) cfg.visibility = input.visibility;
+    if (input.path !== undefined) cfg.defaultPath = normalizeOriginPath(input.path);
+    if (input.name !== undefined && input.name.trim()) cfg.name = input.name.trim();
+    cfg.enabled = true;
+    this.#saveConfig();
+
+    const updated = await this.#clientNode.updateForward(cfg);
+    const state = this.getState();
+    this.#emitNow();
+    return {
+      forward: updated.state,
+      launchUrl: updated.launchUrl,
+      displayUrl: updated.displayUrl,
+      state,
+    };
+  }
+
+  async setPortAttribute(input: {
+    hostKey?: string;
+    port: number;
+    label?: string | null;
+    defaultPath?: string | null;
+    autoForward?: boolean;
+    ignored?: boolean;
+  }): Promise<PortalFullState> {
+    const key = input.hostKey?.trim() || "self";
+    if (!this.#config.portAttributes) this.#config.portAttributes = [];
+    const idx = this.#config.portAttributes.findIndex(
+      (r) => r.key === key && r.port === input.port,
+    );
+    const existing: PortAttributeRule = idx >= 0
+      ? { ...this.#config.portAttributes[idx] }
+      : { key, port: input.port };
+
+    if (input.label !== undefined) {
+      existing.label = input.label?.trim() ? input.label.trim().slice(0, 120) : undefined;
+    }
+    if (input.defaultPath !== undefined) {
+      existing.defaultPath = input.defaultPath ? normalizeOriginPath(input.defaultPath) : undefined;
+    }
+    if (input.autoForward !== undefined) existing.autoForward = input.autoForward;
+    if (input.ignored !== undefined) existing.ignored = input.ignored;
+
+    const isEmpty =
+      existing.label === undefined &&
+      existing.defaultPath === undefined &&
+      existing.autoForward === undefined &&
+      existing.ignored === undefined;
+
+    if (idx >= 0) {
+      if (isEmpty) this.#config.portAttributes.splice(idx, 1);
+      else this.#config.portAttributes[idx] = existing;
+    } else if (!isEmpty) {
+      this.#config.portAttributes.push(existing);
+    }
+
+    this.#saveConfig();
+    await this.#runPortScan(true);
+    this.#emitNow();
+    return this.getState();
+  }
+
+  async #maybeAutoForward(
+    hostRefId: string,
+    remoteHostId: string,
+    detectedPorts: DetectedPortService[],
+  ): Promise<void> {
+    const settings = this.#getSettings();
+    const rules = this.#config.portAttributes ?? [];
+    for (const svc of detectedPorts) {
+      if (svc.ignored) continue;
+      const rule = rules.find(
+        (r) => (r.key === remoteHostId || r.key === "self" || r.key === hostRefId) && r.port === svc.port,
+      );
+      if (rule?.ignored) continue;
+      const shouldForward =
+        rule?.autoForward === true ||
+        svc.autoForward === true ||
+        (settings.autoForwardNewPorts && svc.protocol === "http");
+      if (!shouldForward) continue;
+
+      const alreadyRunning = (this.#config.forwards ?? []).some(
+        (f) => f.hostRefId === hostRefId && f.remotePort === svc.port && f.enabled,
+      );
+      if (alreadyRunning) continue;
+      try {
+        await this.openForward({
+          hostRefId,
+          remotePort: svc.port,
+          path: rule?.defaultPath ?? svc.defaultPath,
+          name: rule?.label ?? svc.label,
+          visibility: "private",
+        });
+      } catch {
+        // Auto-forward is best-effort.
+      }
+    }
   }
 
   async stopForward(id: string): Promise<PortalFullState> {
@@ -1051,6 +1179,8 @@ export class PortalService {
     const next = await this.#portScanner.scanNow(
       this.#getExcludedPorts(),
       this.#config.pendingAgentPreviews ?? [],
+      this.#config.portAttributes ?? [],
+      this.#config.hostId ?? "self",
     );
     if (emitIfChanged && !areDetectedPortsEqual(prev, next)) {
       this.#scheduleEmit();
@@ -1066,6 +1196,8 @@ export class PortalService {
         relayUseTls: this.#defaultRelayUseTls,
         requireLocalAuth: true,
         defaultAutoOpen: true,
+        autoForwardNewPorts: false,
+        notifyOnNewPort: true,
       }
     );
   }

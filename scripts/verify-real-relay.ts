@@ -183,6 +183,7 @@ async function run() {
       remotePort: portA,
       defaultPath: "/report/",
       preferredLocalPort: portA, // intentionally conflicts with localConflict!
+      visibility: "private",
       enabled: true,
     });
     const fwdB = await client.openForward({
@@ -192,6 +193,7 @@ async function run() {
       remotePort: portB,
       defaultPath: "/report/",
       preferredLocalPort: fwdA.state.actualLocalPort!,
+      visibility: "private",
       enabled: true,
     });
 
@@ -358,6 +360,7 @@ async function run() {
         remotePort: portA,
         defaultPath: "/report/",
         preferredLocalPort: portA,
+        visibility: "private",
         enabled: true,
       });
       assert.equal(reused.reused, true);
@@ -417,6 +420,7 @@ async function run() {
           remotePort: portB,
           defaultPath: "/report/",
           preferredLocalPort: 0,
+          visibility: "private",
           enabled: true,
         });
         await client.stopForward(id);

@@ -28,7 +28,9 @@ import {
   AuthorizedServiceSchema,
   OptionalLocalPortSchema,
   OriginPathSchema,
+  PortAttributeRuleSchema,
   PortSchema,
+  PortVisibilitySchema,
   PortalHostSettingsSchema,
 } from "../shared/types.js";
 
@@ -74,6 +76,7 @@ export const PersistedForwardSchema = z.object({
   remotePort: PortSchema,
   defaultPath: OriginPathSchema.default("/"),
   preferredLocalPort: OptionalLocalPortSchema.default(0),
+  visibility: PortVisibilitySchema.default("private"),
   enabled: z.boolean(),
 });
 export type PersistedForward = z.infer<typeof PersistedForwardSchema>;
@@ -102,6 +105,7 @@ export const PersistedPortalConfigSchema = z.object({
   staticPreviews: z.array(PersistedStaticPreviewSchema).optional(),
   pairedHosts: z.array(PersistedPairedHostSchema).optional(),
   forwards: z.array(PersistedForwardSchema).optional(),
+  portAttributes: z.array(PortAttributeRuleSchema).optional(),
 });
 export type PersistedPortalConfig = z.infer<typeof PersistedPortalConfigSchema>;
 

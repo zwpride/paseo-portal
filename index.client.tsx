@@ -3,6 +3,11 @@ import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { messages } from "./client/messages.js";
 import { PortalScreen } from "./client/portal-screen.js";
 import { PortalSettingsScreen } from "./client/settings-screen.js";
+import {
+  PortalComposerPill,
+  PortalWorkspaceBadge,
+  PortalWorkspacePanel,
+} from "./client/workspace-surfaces.js";
 
 function PortalSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   return (
@@ -25,6 +30,37 @@ export default function contribute(client: PluginClientContext) {
     title: messages.message("nav.title"),
     Component: PortalSidebarItem,
   });
+  const removeWorkspacePanel = client.addWorkspacePanel({
+    id: "ports",
+    title: messages.message("nav.panelTitle"),
+    icon: "Waypoints",
+    locations: ["workspace", "explorer"],
+    minWidth: 280,
+    Component: PortalWorkspacePanel,
+  });
+  const removeWorkspaceBadge = client.addWorkspaceRowBadgeItem({
+    id: "portal-ports-badge",
+    title: messages.message("nav.badgeTitle"),
+    icon: "Waypoints",
+    Component: PortalWorkspaceBadge,
+  });
+  const removeComposerPill = client.addComposerPillItem({
+    id: "portal-ports-pill",
+    title: messages.message("nav.pillTitle"),
+    Component: PortalComposerPill,
+  });
+  const removeSlash = client.addSlashCommand({
+    name: "ports",
+    description: messages.message("nav.slashDescription"),
+    argumentHint: "[port] [path]",
+    context: "workspace",
+    async onSubmit(context) {
+      await context.workspaceLayout.open(
+        { panelId: "ports" },
+        { placement: { type: "beside" } },
+      );
+    },
+  });
   const removeSettings = client.addSettingsScreen({
     id: "portal-settings",
     title: messages.message("settings.title"),
@@ -35,7 +71,7 @@ export default function contribute(client: PluginClientContext) {
     id: "open-portal",
     title: messages.message("nav.command"),
     icon: "Waypoints",
-    keywords: ["portal", "port", "forward", "relay", "preview", "dashboard"],
+    keywords: ["portal", "port", "forward", "web", "preview", "dashboard", "ports"],
     context: "global",
     onSelect(context) {
       context.openScreen({ screenId: "portal" });
@@ -45,6 +81,10 @@ export default function contribute(client: PluginClientContext) {
   return () => {
     removeCommand();
     removeSettings();
+    removeSlash();
+    removeComposerPill();
+    removeWorkspaceBadge();
+    removeWorkspacePanel();
     removeSidebar();
     removeScreen();
   };

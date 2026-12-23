@@ -1,0 +1,168 @@
+import {
+  useAgent,
+  useTranslation,
+  useWorkspace,
+  useWorkspaceLayout,
+  type PluginComposerPillItemProps,
+  type PluginComposerPillPopoverProps,
+  type PluginWorkspacePanelProps,
+  type PluginWorkspaceRowBadgeItemProps,
+} from "@getpaseo/plugin/client";
+import {
+  ComposerPill,
+  WorkspaceRowBadge,
+  copyText,
+  useToast,
+} from "@getpaseo/plugin/client/ui";
+import { Pressable, Text, View } from "react-native";
+import { messages } from "./messages.js";
+import { PortalPortsView } from "./portal-screen.js";
+import { matchesWorkspaceDir, useSharedPortalState } from "./shared-state.js";
+
+export function PortalWorkspacePanel(props: PluginWorkspacePanelProps) {
+  const workspace = useWorkspace(props.workspaceId);
+  return (
+    <PortalPortsView
+      theme={props.theme}
+      host={props.host}
+      layout={props.layout}
+      navigation={props.navigation}
+      activeWorkspaceId={props.workspaceId}
+      filterWorkspaceCwd={workspace?.directory}
+      compactHeader
+    />
+  );
+}
+
+export function PortalWorkspaceBadge({ host, workspaceId }: PluginWorkspaceRowBadgeItemProps) {
+  const state = useSharedPortalState(host.id);
+  const workspace = useWorkspace(workspaceId);
+  if (!state || !workspace?.directory) return null;
+  const ports = state.detectedPorts.filter(
+    (svc) => !svc.ignored && matchesWorkspaceDir(svc, workspace.directory),
+  );
+  if (ports.length === 0) return null;
+  const label = ports.length === 1 ? `:${ports[0].port}` : `:${ports[0].port} +${ports.length - 1}`;
+  return <WorkspaceRowBadge icon="Waypoints" tone="success" label={label} />;
+}
+
+function ComposerPortsPopover({
+  theme,
+  host,
+  workspaceId,
+  close,
+}: PluginComposerPillPopoverProps) {
+  const { t } = useTranslation(messages);
+  const toast = useToast();
+  const state = useSharedPortalState(host.id);
+  const workspace = useWorkspace(workspaceId);
+  const layout = useWorkspaceLayout(workspaceId);
+  const colors = theme.colors;
+  const ports = (state?.detectedPorts ?? []).filter(
+    (svc) => !svc.ignored && matchesWorkspaceDir(svc, workspace?.directory),
+  );
+
+  return (
+    <View style={{ padding: 12, gap: 8, minWidth: 260, backgroundColor: colors.surface1 }}>
+      <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "700" }}>
+        {t("pill.popoverTitle")}
+      </Text>
+      {ports.length === 0 ? (
+        <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("pill.empty")}</Text>
+      ) : (
+        ports.map((svc) => (
+          <View
+            key={svc.port}
+            style={{
+              flexDirection: "row",
+              justifyContent: "space-between",
+              alignItems: "center",
+              padding: 8,
+              borderRadius: 6,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface0,
+              gap: 8,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>
+                :{svc.port} {svc.label}
+              </Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                {svc.defaultPath}
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                void copyText(`http://127.0.0.1:${svc.port}${svc.defaultPath}`)
+                  .then(() => toast.show(t("forwards.copied"), { variant: "success" }))
+                  .catch(() => undefined);
+                close();
+              }}
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+                borderRadius: 5,
+                backgroundColor: colors.surface2,
+                borderWidth: 1,
+                borderColor: colors.border,
+              }}
+            >
+              <Text style={{ color: colors.foreground, fontSize: 11, fontWeight: "600" }}>
+                {t("forwards.copy")}
+              </Text>
+            </Pressable>
+          </View>
+        ))
+      )}
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => {
+          void layout.open({ panelId: "ports" }, { placement: { type: "beside" } });
+          close();
+        }}
+        style={{
+          marginTop: 4,
+          paddingVertical: 7,
+          borderRadius: 6,
+          backgroundColor: colors.accent,
+          alignItems: "center",
+        }}
+      >
+        <Text style={{ color: colors.accentForeground, fontSize: 12, fontWeight: "600" }}>
+          {t("pill.openPanel")}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+export function PortalComposerPill({
+  host,
+  workspaceId,
+  agentId,
+  openPopover,
+}: PluginComposerPillItemProps) {
+  const state = useSharedPortalState(host.id);
+  const workspace = useWorkspace(workspaceId);
+  const agent = useAgent(agentId);
+  if (!state) return null;
+  const matchDir = agent?.cwd || workspace?.directory;
+  const ports = state.detectedPorts.filter(
+    (svc) => !svc.ignored && matchesWorkspaceDir(svc, matchDir),
+  );
+  if (ports.length === 0) return null;
+  const label =
+    ports.length === 1
+      ? `:${ports[0].port} ${ports[0].label}`
+      : `:${ports[0].port} +${ports.length - 1}`;
+  return (
+    <ComposerPill
+      icon="Waypoints"
+      label={label}
+      onPress={() => openPopover(ComposerPortsPopover)}
+    />
+  );
+}

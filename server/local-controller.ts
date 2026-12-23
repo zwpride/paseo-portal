@@ -16,6 +16,7 @@ import {
   OptionalLocalPortSchema,
   OriginPathSchema,
   PortSchema,
+  PortVisibilitySchema,
 } from "../shared/types.js";
 import type { PortalService } from "./portal-service.js";
 import type { SafeLogger } from "./redact.js";
@@ -57,6 +58,24 @@ const OpenForwardBodySchema = z.object({
   path: OriginPathSchema.default("/"),
   name: z.string().max(120).optional(),
   preferredLocalPort: OptionalLocalPortSchema.default(0),
+  visibility: PortVisibilitySchema.default("private"),
+});
+
+const UpdateForwardBodySchema = z.object({
+  id: z.string().min(1),
+  preferredLocalPort: OptionalLocalPortSchema.optional(),
+  visibility: PortVisibilitySchema.optional(),
+  path: OriginPathSchema.optional(),
+  name: z.string().max(120).optional(),
+});
+
+const SetPortAttributeBodySchema = z.object({
+  hostKey: z.string().min(1).max(160).default("self"),
+  port: PortSchema,
+  label: z.string().max(120).nullable().optional(),
+  defaultPath: OriginPathSchema.nullable().optional(),
+  autoForward: z.boolean().optional(),
+  ignored: z.boolean().optional(),
 });
 
 const IdBodySchema = z.object({
@@ -266,8 +285,23 @@ export class LocalControllerServer {
           path: body.path,
           name: body.name,
           preferredLocalPort: body.preferredLocalPort,
+          visibility: body.visibility,
         });
         this.#writeJson(res, 200, opened);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/portal-local/v1/forwards/update") {
+        const body = UpdateForwardBodySchema.parse(await readJsonBody(req));
+        const updated = await this.#service.updateForward(body);
+        this.#writeJson(res, 200, updated);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/portal-local/v1/ports/set-attribute") {
+        const body = SetPortAttributeBodySchema.parse(await readJsonBody(req));
+        const state = await this.#service.setPortAttribute(body);
+        this.#writeJson(res, 200, state);
         return;
       }
 

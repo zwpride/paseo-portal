@@ -1,7 +1,11 @@
 {
   "nav": {
     "title": "Portal",
-    "command": "Open Portal Port Forwarding"
+    "command": "Open Portal Port Forwarding",
+    "panelTitle": "Ports",
+    "badgeTitle": "Listening ports",
+    "pillTitle": "Workspace ports",
+    "slashDescription": "Open the workspace Ports panel or open a specific port"
   },
   "settings": {
     "title": "Portal",
@@ -9,16 +13,20 @@
     "relayEndpoint": "Relay endpoint",
     "relayEndpointHint": "Automatic fallback relay when Tailscale/LAN direct and SSH are unavailable (default relay.paseo.sh:443).",
     "relayTls": "Use TLS (wss://)",
-    "securitySection": "Local Security",
+    "securitySection": "Local Security & Automation",
     "requireAuth": "Require local session auth",
-    "requireAuthHint": "Protects local loopback ports with Host, Origin, and HttpOnly session checks.",
+    "requireAuthHint": "Protects local loopback ports with Host, Origin, and HttpOnly session checks (LAN sharing always enforces auth).",
     "autoOpen": "Open browser automatically",
     "autoOpenHint": "Launch the default browser automatically after opening a forward.",
+    "autoForwardNewPorts": "Auto-forward newly detected HTTP ports",
+    "autoForwardNewPortsHint": "Like VS Code Auto Forward: automatically map newly detected web services locally.",
+    "notifyOnNewPort": "Notify on new listening ports",
+    "notifyOnNewPortHint": "Show a subtle toast when a new listening service appears.",
     "save": "Save settings",
     "saved": "Settings saved"
   },
   "banner": {
-    "installMacHint": "Remote services discovered. Install Paseo Portal once on your Mac (zero pairing, zero config) to open them in your local browser.",
+    "installMacHint": "Remote services discovered. Use \"In-App Web\" directly in Paseo Desktop with zero install, or install Paseo Portal once on your Mac for external Chrome / curl access.",
     "copyInstallCmd": "Copy Mac install command",
     "installCmdCopied": "Copied install command",
     "recheckLocal": "Recheck"
@@ -27,25 +35,41 @@
     "title": "Open a remote service",
     "portPlaceholder": "Port, e.g. 8000",
     "pathPlaceholder": "Path, e.g. /report/",
-    "openButton": "Open",
+    "openButton": "Browser",
+    "openBuiltinWeb": "In-App Web",
     "opening": "Opening...",
     "refresh": "Refresh",
+    "autoForwardOn": "Auto-Forward: On",
+    "autoForwardOff": "Auto-Forward: Off",
     "noRemoteHost": "No other online remote host found yet. Switch to a remote host or ensure Portal is installed there."
   },
   "detected": {
     "title": "Detected services",
     "empty": "No listening web services detected yet. Start a service or enter a port above to open it directly.",
     "agentBadge": "Agent",
-    "open": "Open",
-    "forwardedPrefix": "Local"
+    "workspaceBadge": "Workspace",
+    "autoBadge": "Auto",
+    "open": "Browser",
+    "openBuiltinWeb": "In-App Web",
+    "edit": "Edit",
+    "ignore": "Ignore",
+    "restore": "Restore",
+    "ignoredTitle": "Ignored ports",
+    "forwardedPrefix": "Local",
+    "newPortToast": "New service detected"
   },
   "forwards": {
     "title": "Forwarded ports",
     "empty": "No active forwards yet. Click any detected service or enter a port above.",
-    "open": "Open",
-    "openInApp": "In-App",
+    "open": "Browser",
+    "openInApp": "In-App Web",
     "copy": "Copy URL",
+    "copyLan": "Copy LAN URL",
     "copied": "Copied local URL",
+    "copiedLan": "Copied authenticated LAN share URL",
+    "visibilityPrivate": "Private",
+    "visibilityLan": "LAN",
+    "edit": "Edit",
     "reconnect": "Reconnect",
     "stop": "Stop",
     "remove": "Remove",
@@ -54,6 +78,23 @@
     "statusReconnecting": "Connecting",
     "statusStopped": "Stopped",
     "statusError": "Error"
+  },
+  "editModal": {
+    "title": "Edit port settings",
+    "label": "Label",
+    "labelPlaceholder": "e.g. Experiment Dashboard",
+    "path": "Default path",
+    "pathPlaceholder": "/report/",
+    "localPort": "Local port (0 = prefer same port)",
+    "localPortPlaceholder": "0 (prefer same port)",
+    "autoForward": "Auto-forward this port when detected",
+    "save": "Save",
+    "cancel": "Cancel"
+  },
+  "pill": {
+    "popoverTitle": "Workspace services",
+    "openPanel": "Open Ports panel",
+    "empty": "No listening ports detected for this workspace"
   },
   "transport": {
     "direct": "Direct / Tailscale",

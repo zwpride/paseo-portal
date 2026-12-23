@@ -6,6 +6,7 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
@@ -58,6 +59,7 @@ import {
   type LocalAuthState,
 } from "./local-security.js";
 import { buildPortalRelayWsUrl } from "./relay-url.js";
+import { discoverDirectEndpoints } from "./net-discovery.js";
 import { createDirectWsAgent, createRelayAgent } from "./proxy-agent.js";
 import { sanitizePathForLog, type SafeLogger } from "./redact.js";
 import type { PersistedForward, PersistedPairedHost } from "./storage.js";
@@ -77,6 +79,7 @@ interface PendingHttpStream {
   res: ServerResponse;
   clientHostHeader: string;
   remotePort: number;
+  startedAtMs: number;
   headersSent: boolean;
   finished: boolean;
 }
@@ -134,8 +137,12 @@ interface ForwardRuntime {
   bytesOut: number;
   activeStreams: number;
   activeWebSockets: number;
+  lastHttpStatus: number | null;
+  lastLatencyMs: number | null;
   lastFault: PortalFault | null;
   status: ForwardStatus;
+  allowedLanHosts: Set<string>;
+  lanHost: string | null;
 }
 
 export interface ClientNodeCallbacks {
@@ -185,6 +192,54 @@ function parseSshTarget(raw: string): { host: string; sshPort?: number } | null 
     }
   }
   return { host: trimmed };
+}
+
+async function canBindHostPort(host: string, port: number): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    const probe = createNetServer();
+    probe.unref();
+    probe.once("error", (err) => {
+      const code = (err as NodeJS.ErrnoException).code;
+      // If IPv6 is unavailable on this OS, treat ::1 as non-blocking.
+      if (host === "::1" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT")) {
+        resolve(true);
+        return;
+      }
+      resolve(false);
+    });
+    probe.listen({ port, host, exclusive: true }, () => {
+      probe.close(() => resolve(true));
+    });
+  });
+}
+
+async function isPortFreeDualStack(port: number, bindHost: string): Promise<boolean> {
+  if (bindHost === "0.0.0.0") {
+    const [okAll, okV6] = await Promise.all([
+      canBindHostPort("0.0.0.0", port),
+      canBindHostPort("::1", port),
+    ]);
+    return okAll && okV6;
+  }
+  const [okV4, okV6] = await Promise.all([
+    canBindHostPort("127.0.0.1", port),
+    canBindHostPort("::1", port),
+  ]);
+  return okV4 && okV6;
+}
+
+function resolveLanAccess(port: number): { allowedLanHosts: Set<string>; lanHost: string | null } {
+  const endpoints = discoverDirectEndpoints(port);
+  const allowedLanHosts = new Set<string>();
+  let lanHost: string | null = null;
+  for (const ep of endpoints) {
+    allowedLanHosts.add(ep.toLowerCase());
+    if (!lanHost && !ep.startsWith("[")) {
+      const colonIdx = ep.lastIndexOf(":");
+      if (colonIdx > 0) lanHost = ep.slice(0, colonIdx);
+    }
+  }
+  return { allowedLanHosts, lanHost };
 }
 
 function extractPortFromEndpoint(endpoint: string): number | null {
@@ -468,12 +523,20 @@ export class PortalClientNode {
         existing.config.remotePort === config.remotePort &&
         existing.server.listening
       ) {
+        const needsRebind =
+          existing.config.visibility !== config.visibility ||
+          (config.preferredLocalPort > 0 && existing.actualPort !== config.preferredLocalPort);
+        if (needsRebind) {
+          await this.stopForward(existing.config.id);
+          break;
+        }
         existing.config = { ...existing.config, defaultPath: config.defaultPath, name: config.name };
         const urls = buildLocalLaunchUrl(
           existing.actualPort,
           existing.config.defaultPath,
           existing.auth,
           this.#callbacks.getRequireLocalAuth(),
+          { visibility: existing.config.visibility, lanHost: existing.lanHost },
         );
         this.#callbacks.onStateChange();
         return {
@@ -485,6 +548,8 @@ export class PortalClientNode {
       }
     }
 
+    const visibility = config.visibility ?? "private";
+    const bindHost = visibility === "lan" ? "0.0.0.0" : "127.0.0.1";
     const auth = createLocalAuthState();
     const wss = new WebSocketServer({
       noServer: true,
@@ -493,7 +558,7 @@ export class PortalClientNode {
     });
     const server = createServer();
     const runtime: ForwardRuntime = {
-      config,
+      config: { ...config, visibility },
       auth,
       server,
       wss,
@@ -502,8 +567,12 @@ export class PortalClientNode {
       bytesOut: 0,
       activeStreams: 0,
       activeWebSockets: 0,
+      lastHttpStatus: null,
+      lastLatencyMs: null,
       lastFault: null,
       status: "starting",
+      allowedLanHosts: new Set(),
+      lanHost: null,
     };
 
     server.maxConnections = 256;
@@ -521,12 +590,17 @@ export class PortalClientNode {
       this.#handleLocalUpgrade(runtime, req, socket, head);
     });
 
-    await this.#listenWithFallback(server, config.preferredLocalPort);
+    await this.#listenWithFallback(server, config.preferredLocalPort, config.remotePort, bindHost);
     const addr = server.address();
     if (!addr || typeof addr === "string") {
-      throw new Error("Unable to bind local loopback listener.");
+      throw new Error("Unable to bind local listener.");
     }
     runtime.actualPort = addr.port;
+    if (visibility === "lan") {
+      const lan = resolveLanAccess(runtime.actualPort);
+      runtime.allowedLanHosts = lan.allowedLanHosts;
+      runtime.lanHost = lan.lanHost;
+    }
     this.#forwards.set(config.id, runtime);
 
     const connected = await this.connectHost(config.hostRefId, Math.min(this.#connectTimeoutMs, 6_000));
@@ -547,6 +621,7 @@ export class PortalClientNode {
       runtime.config.defaultPath,
       runtime.auth,
       this.#callbacks.getRequireLocalAuth(),
+      { visibility: runtime.config.visibility, lanHost: runtime.lanHost },
     );
     this.#callbacks.onStateChange();
     return {
@@ -554,6 +629,54 @@ export class PortalClientNode {
       launchUrl: urls.launchUrl,
       displayUrl: urls.displayUrl,
       reused: false,
+    };
+  }
+
+  async updateForward(
+    config: PersistedForward,
+  ): Promise<{
+    state: ForwardEntryState;
+    launchUrl: string | null;
+    displayUrl: string | null;
+  }> {
+    const existing = this.#forwards.get(config.id);
+    if (!existing || !existing.server.listening) {
+      const opened = await this.openForward(config);
+      return {
+        state: opened.state,
+        launchUrl: opened.launchUrl,
+        displayUrl: opened.displayUrl,
+      };
+    }
+
+    const nextVisibility = config.visibility ?? "private";
+    const needsRebind =
+      existing.config.visibility !== nextVisibility ||
+      (config.preferredLocalPort > 0 && existing.actualPort !== config.preferredLocalPort);
+
+    if (needsRebind) {
+      await this.stopForward(config.id);
+      const opened = await this.openForward({ ...config, visibility: nextVisibility });
+      return {
+        state: opened.state,
+        launchUrl: opened.launchUrl,
+        displayUrl: opened.displayUrl,
+      };
+    }
+
+    existing.config = { ...existing.config, ...config, visibility: nextVisibility };
+    const urls = buildLocalLaunchUrl(
+      existing.actualPort,
+      existing.config.defaultPath,
+      existing.auth,
+      this.#callbacks.getRequireLocalAuth(),
+      { visibility: nextVisibility, lanHost: existing.lanHost },
+    );
+    this.#callbacks.onStateChange();
+    return {
+      state: this.#toForwardEntryState(existing),
+      launchUrl: urls.launchUrl,
+      displayUrl: urls.displayUrl,
     };
   }
 
@@ -610,12 +733,16 @@ export class PortalClientNode {
           localOrigin: null,
           openUrl: null,
           copyUrl: null,
+          visibility: cfg.visibility ?? "private",
+          lanShareUrl: null,
           enabled: false,
           activeTransport: null,
           status: "stopped",
           fault: null,
           activeStreams: 0,
           activeWebSockets: 0,
+          lastHttpStatus: null,
+          lastLatencyMs: null,
           bytesIn: 0,
           bytesOut: 0,
         });
@@ -642,12 +769,14 @@ export class PortalClientNode {
 
   #toForwardEntryState(runtime: ForwardRuntime): ForwardEntryState {
     const host = this.#hosts.get(runtime.config.hostRefId);
+    const visibility = runtime.config.visibility ?? "private";
     const urls = runtime.actualPort
       ? buildLocalLaunchUrl(
           runtime.actualPort,
           runtime.config.defaultPath,
           runtime.auth,
           this.#callbacks.getRequireLocalAuth(),
+          { visibility, lanHost: runtime.lanHost },
         )
       : null;
 
@@ -684,31 +813,50 @@ export class PortalClientNode {
       localOrigin: runtime.actualPort ? `http://127.0.0.1:${runtime.actualPort}` : null,
       openUrl: urls?.launchUrl ?? null,
       copyUrl: urls?.displayUrl ?? null,
+      visibility,
+      lanShareUrl: urls?.lanShareUrl ?? null,
       enabled: true,
       activeTransport,
       status,
       fault,
       activeStreams: runtime.activeStreams,
       activeWebSockets: runtime.activeWebSockets,
+      lastHttpStatus: runtime.lastHttpStatus,
+      lastLatencyMs: runtime.lastLatencyMs,
       bytesIn: runtime.bytesIn,
       bytesOut: runtime.bytesOut,
     };
   }
 
-  async #listenWithFallback(server: Server, preferredPort: number): Promise<void> {
-    if (preferredPort > 0) {
+  async #listenWithFallback(
+    server: Server,
+    preferredPort: number,
+    remotePort: number,
+    bindHost: string,
+  ): Promise<void> {
+    // VS Code behavior: prefer explicit preferredLocalPort, otherwise try the same port as remotePort.
+    const candidates: number[] = [];
+    if (preferredPort > 0) candidates.push(preferredPort);
+    else if (remotePort > 0 && remotePort <= 65535 && remotePort !== 6767) candidates.push(remotePort);
+
+    for (const candidate of candidates) {
+      const free = await isPortFreeDualStack(candidate, bindHost);
+      if (!free) {
+        this.#logger.info(`local port ${candidate} busy on IPv4/IPv6, trying fallback port`);
+        continue;
+      }
       try {
-        server.listen(preferredPort, "127.0.0.1");
+        server.listen(candidate, bindHost);
         await once(server, "listening");
         return;
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE") {
+        if ((err as NodeJS.ErrnoException).code !== "EADDRINUSE" && (err as NodeJS.ErrnoException).code !== "EACCES") {
           throw err;
         }
-        this.#logger.info(`local port ${preferredPort} busy, assigning free loopback port`);
+        this.#logger.info(`local port ${candidate} unavailable, assigning free port`);
       }
     }
-    server.listen(0, "127.0.0.1");
+    server.listen(0, bindHost);
     await once(server, "listening");
   }
 
@@ -1256,6 +1404,8 @@ export class PortalClientNode {
       localPort: runtime.actualPort,
       auth: runtime.auth,
       requireLocalAuth: this.#callbacks.getRequireLocalAuth(),
+      visibility: runtime.config.visibility ?? "private",
+      allowedLanHosts: runtime.allowedLanHosts,
     });
     if (decision.kind === "auth-handled") return;
     if (decision.kind === "reject") {
@@ -1287,6 +1437,7 @@ export class PortalClientNode {
       res,
       clientHostHeader: decision.clientHostHeader,
       remotePort: runtime.config.remotePort,
+      startedAtMs: Date.now(),
       headersSent: false,
       finished: false,
     };
@@ -1351,8 +1502,12 @@ export class PortalClientNode {
       stream.remotePort,
     );
     const runtime = this.#forwards.get(stream.forwardId);
-    if (runtime && runtime.lastFault?.code === "REMOTE_SERVICE_UNAVAILABLE") {
-      runtime.lastFault = null;
+    if (runtime) {
+      runtime.lastHttpStatus = meta.statusCode;
+      runtime.lastLatencyMs = Math.max(0, Date.now() - stream.startedAtMs);
+      if (runtime.lastFault?.code === "REMOTE_SERVICE_UNAVAILABLE") {
+        runtime.lastFault = null;
+      }
       this.#callbacks.onStateChange();
     }
     stream.res.writeHead(meta.statusCode, meta.statusMessage, tuplesToRawHeaders(rewritten));
@@ -1408,6 +1563,8 @@ export class PortalClientNode {
       auth: runtime.auth,
       requireLocalAuth: this.#callbacks.getRequireLocalAuth(),
       isWebSocket: true,
+      visibility: runtime.config.visibility ?? "private",
+      allowedLanHosts: runtime.allowedLanHosts,
     });
     if (decision.kind !== "allow") {
       const msg = decision.kind === "reject" ? decision.message : "Forbidden";
