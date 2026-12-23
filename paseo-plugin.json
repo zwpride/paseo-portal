@@ -1,13 +1,13 @@
 {
   "id": "paseo-portal",
   "name": "Portal",
-  "description": "VS Code-style Ports panel for Paseo: built-in Web tab launcher, same-port local forwarding, HTTP title probing, LAN visibility, and multi-transport support.",
+  "description": "Zero-config VS Code-style Ports panel for Paseo: built-in Web tab launcher, same-port local forwarding, HTTP title probing, LAN sharing, and multi-transport routing (Direct/Tailscale, SSH, Paseo Relay, Paseo RPC).",
   "icon": "assets/icon.png",
   "media": [],
   "translations": {
     "zh-CN": {
       "name": "Portal 端口转发",
-      "description": "对齐 VS Code Ports 体验：内置 Web 秒开、同号本地端口映射、网页标题探测、局域网共享、实时流量监控及工作区分屏联动。"
+      "description": "零配置、免配对、对齐 VS Code Ports 体验：内置 Web 秒开、同号本地端口映射、网页标题探测、局域网共享、四通道加密传输（Direct/Tailscale、SSH、Paseo Relay、Paseo RPC）及工作区分屏联动。"
     }
   },
   "requirements": {

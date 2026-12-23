@@ -65,6 +65,7 @@ import {
 
 const ALWAYS_BLOCKED_PORTS = new Set([6767]);
 const MAX_FALLBACK_REQ_BUFFER_BYTES = 1024 * 1024;
+const MAX_WS_REASSEMBLY_BYTES = 32 * 1024 * 1024;
 
 interface ControlMessage {
   type: "sync" | "connected" | "disconnected";
@@ -150,7 +151,7 @@ export class PortalRemoteNode {
   #nextDirectSessionSeq = 1;
 
   #dataSessions = new Map<string, DataSession>();
-  #wsReassembly = new Map<string, { chunks: Uint8Array[]; isBinary: boolean }>();
+  #wsReassembly = new Map<string, { chunks: Uint8Array[]; totalBytes: number; isBinary: boolean }>();
 
   constructor(
     callbacks: RemoteNodeCallbacks,
@@ -247,6 +248,7 @@ export class PortalRemoteNode {
     for (const session of Array.from(this.#dataSessions.values())) {
       this.#closeDataSession(session, 1000, "remote sharing disabled");
     }
+    this.#wsReassembly.clear();
     this.#setStatus("disabled", null);
   }
 
@@ -402,8 +404,18 @@ export class PortalRemoteNode {
       });
 
       server.listen(0, this.#directBindHost, () => {
+        if (!this.#running) {
+          wss.close();
+          server.close();
+          server.closeAllConnections?.();
+          resolve(null);
+          return;
+        }
         const addr = server.address();
         if (!addr || typeof addr === "string") {
+          wss.close();
+          server.close();
+          server.closeAllConnections?.();
           this.#directPort = null;
           resolve(null);
           return;
@@ -424,7 +436,12 @@ export class PortalRemoteNode {
     this.#directServer = null;
     this.#directPort = null;
     this.#directReadyPromise = null;
-    wss?.close();
+    if (wss) {
+      for (const client of wss.clients) {
+        safeCloseWebSocket(client, 1001, "remote sharing disabled");
+      }
+      wss.close();
+    }
     if (server?.listening) {
       try {
         server.close();
@@ -723,6 +740,7 @@ export class PortalRemoteNode {
           }
         },
         onclose: () => {
+          earlyMessages.length = 0;
           this.#closeDataSession(session, 1000, "secure channel closed");
         },
         onerror: () => {
@@ -749,6 +767,7 @@ export class PortalRemoteNode {
         }
       })
       .catch(() => {
+        earlyMessages.length = 0;
         this.#logger.warn(`remote Noise handshake rejected (${session.connectionId.slice(0, 8)})`);
         this.#closeDataSession(session, 1008, "secure handshake failed");
       });
@@ -764,6 +783,12 @@ export class PortalRemoteNode {
       this.#abortUpstreamStream(stream);
     }
     session.streams.clear();
+    const reassemblyPrefix = `${session.connectionId}:`;
+    for (const key of Array.from(this.#wsReassembly.keys())) {
+      if (key.startsWith(reassemblyPrefix)) {
+        this.#wsReassembly.delete(key);
+      }
+    }
     session.mux?.close(code, reason);
     try {
       session.closeUnderlying(code, reason);
@@ -926,7 +951,10 @@ export class PortalRemoteNode {
       meta.port > 65535 ||
       typeof meta.path !== "string" ||
       !meta.path.startsWith("/") ||
-      meta.path.startsWith("//")
+      meta.path.startsWith("//") ||
+      meta.path.includes("\r") ||
+      meta.path.includes("\n") ||
+      meta.path.includes("\0")
     ) {
       mux.sendControl(FrameType.STREAM_RESET, streamId, {
         meta: { code: "PROTOCOL_UNSUPPORTED", message: "Malformed HTTP request head." } satisfies ErrorMeta,
@@ -1167,7 +1195,10 @@ export class PortalRemoteNode {
       meta.port > 65535 ||
       typeof meta.path !== "string" ||
       !meta.path.startsWith("/") ||
-      meta.path.startsWith("//")
+      meta.path.startsWith("//") ||
+      meta.path.includes("\r") ||
+      meta.path.includes("\n") ||
+      meta.path.includes("\0")
     ) {
       mux.sendControl(FrameType.WS_OPEN_ERR, streamId, {
         meta: {
@@ -1352,8 +1383,18 @@ export class PortalRemoteNode {
     if (!isFin) {
       let state = this.#wsReassembly.get(key);
       if (!state) {
-        state = { chunks: [], isBinary };
+        state = { chunks: [], totalBytes: 0, isBinary };
         this.#wsReassembly.set(key, state);
+      }
+      state.totalBytes += frame.payload.byteLength;
+      if (state.totalBytes > MAX_WS_REASSEMBLY_BYTES) {
+        this.#wsReassembly.delete(key);
+        safeCloseWebSocket(stream.ws, 1009, "message too large");
+        session.mux?.sendControl(FrameType.WS_CLOSE, frame.streamId, {
+          meta: { code: 1009, reason: "message too large" } satisfies WsCloseMeta,
+        });
+        this.#finishStream(session, frame.streamId);
+        return;
       }
       state.chunks.push(new Uint8Array(frame.payload));
       ackConsumed(frame.payload.byteLength);

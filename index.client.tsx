@@ -1,6 +1,8 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { z } from "zod";
 import { messages } from "./client/messages.js";
+import { parsePortsSlashArgs } from "./client/portal-helpers.js";
 import { PortalScreen } from "./client/portal-screen.js";
 import { PortalSettingsScreen } from "./client/settings-screen.js";
 import {
@@ -8,6 +10,11 @@ import {
   PortalWorkspaceBadge,
   PortalWorkspacePanel,
 } from "./client/workspace-surfaces.js";
+
+const PortsPanelParamsSchema = z.object({
+  port: z.number().int().min(1).max(65535).optional(),
+  path: z.string().max(2048).optional(),
+});
 
 function PortalSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
   return (
@@ -36,6 +43,7 @@ export default function contribute(client: PluginClientContext) {
     icon: "Waypoints",
     locations: ["workspace", "explorer"],
     minWidth: 280,
+    params: PortsPanelParamsSchema,
     Component: PortalWorkspacePanel,
   });
   const removeWorkspaceBadge = client.addWorkspaceRowBadgeItem({
@@ -55,8 +63,13 @@ export default function contribute(client: PluginClientContext) {
     argumentHint: "[port] [path]",
     context: "workspace",
     async onSubmit(context) {
-      await context.workspaceLayout.open(
-        { panelId: "ports" },
+      const parsed = parsePortsSlashArgs(context.args);
+      const params =
+        parsed.port !== undefined
+          ? { port: parsed.port, path: parsed.path ?? "/" }
+          : undefined;
+      context.workspaceLayout.open(
+        params ? { panelId: "ports", params } : { panelId: "ports" },
         { placement: { type: "beside" } },
       );
     },

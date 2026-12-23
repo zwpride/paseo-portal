@@ -10,6 +10,7 @@ import {
   PortalFullStateSchema,
   PortSchema,
   PortVisibilitySchema,
+  UpdatePortalSettingsInputSchema,
 } from "./types.js";
 
 export const getPortalState = defineRpc({
@@ -26,14 +27,7 @@ export const subscribePortalState = defineSubscription({
 
 export const updatePortalSettings = defineRpc({
   name: "portal.settings.update",
-  input: z.object({
-    relayEndpoint: z.string().min(1).max(255).optional(),
-    relayUseTls: z.boolean().optional(),
-    requireLocalAuth: z.boolean().optional(),
-    defaultAutoOpen: z.boolean().optional(),
-    autoForwardNewPorts: z.boolean().optional(),
-    notifyOnNewPort: z.boolean().optional(),
-  }),
+  input: UpdatePortalSettingsInputSchema,
   output: PortalFullStateSchema,
 });
 

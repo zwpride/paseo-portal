@@ -10,10 +10,11 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { randomBytes, randomUUID, createHash } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { z } from "zod";
+import { defaultLogger } from "./redact.js";
 import {
   exportPublicKey,
   exportSecretKey,
@@ -139,6 +140,8 @@ export function defaultPortalStoragePath(): string {
   return join(paseoHome, "portal", "config.json");
 }
 
+let tmpSaveSeq = 0;
+
 export class FilePortalStorage implements PortalStorage {
   constructor(readonly filePath = defaultPortalStoragePath()) {}
 
@@ -156,10 +159,11 @@ export class FilePortalStorage implements PortalStorage {
       }
       return parsed;
     } catch {
-      // Never include Zod issues or raw config content in errors (contains secrets).
-      throw new Error(
-        "Failed to read portal config file. Verify its JSON structure and file permissions.",
+      // Never include Zod issues or raw config content in logs (may contain secrets).
+      defaultLogger.warn(
+        "Failed to parse portal config file; falling back to safe default config.",
       );
+      return { version: 1 };
     }
   }
 
@@ -170,18 +174,37 @@ export class FilePortalStorage implements PortalStorage {
     }
     const dir = dirname(this.filePath);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmp = `${this.filePath}.${randomUUID()}.tmp`;
     try {
-      const fd = openSync(tmp, "wx", 0o600);
+      chmodSync(dir, 0o700);
+    } catch {
+      // Ignore on filesystems that do not support POSIX chmod.
+    }
+    let tmp = `${this.filePath}.tmp.${process.pid}.${Date.now()}`;
+    let fd: number;
+    try {
+      fd = openSync(tmp, "wx", 0o600);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      tmp = `${this.filePath}.tmp.${process.pid}.${Date.now()}.${++tmpSaveSeq}`;
+      fd = openSync(tmp, "wx", 0o600);
+    }
+    let renamed = false;
+    try {
       try {
         writeFileSync(fd, `${JSON.stringify(validated.data, null, 2)}\n`, "utf8");
         fsyncSync(fd);
       } finally {
         closeSync(fd);
       }
+      try {
+        chmodSync(tmp, 0o600);
+      } catch {
+        // Ignore on filesystems that do not support POSIX chmod.
+      }
       renameSync(tmp, this.filePath);
+      renamed = true;
     } finally {
-      if (existsSync(tmp)) {
+      if (!renamed) {
         try {
           unlinkSync(tmp);
         } catch {

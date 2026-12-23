@@ -17,6 +17,7 @@ import {
   OriginPathSchema,
   PortSchema,
   PortVisibilitySchema,
+  UpdatePortalSettingsInputSchema,
 } from "../shared/types.js";
 import type { PortalService } from "./portal-service.js";
 import type { SafeLogger } from "./redact.js";
@@ -86,6 +87,13 @@ const HostRefBodySchema = z.object({
   hostRefId: z.string().min(1),
 });
 
+class BodyTooLargeError extends Error {
+  constructor() {
+    super("Request body too large");
+    this.name = "BodyTooLargeError";
+  }
+}
+
 export interface LocalControllerOptions {
   enabled?: boolean;
   preferredPort?: number;
@@ -141,7 +149,14 @@ export class LocalControllerServer {
         socket.destroy();
         return;
       }
-      const parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+      let parsed: URL;
+      try {
+        parsed = new URL(req.url ?? "/", "http://127.0.0.1");
+      } catch {
+        socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        socket.destroy();
+        return;
+      }
       if (parsed.pathname !== "/portal-local/v1/rpc-bridge") {
         socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
         socket.destroy();
@@ -175,11 +190,39 @@ export class LocalControllerServer {
     this.#wss = null;
     this.#server = null;
     this.#port = null;
-    wss?.close();
+    const hadClients = Boolean(wss && wss.clients.size > 0);
+    if (wss) {
+      for (const client of wss.clients) {
+        safeCloseWebSocket(client, 1001, "server stopping");
+      }
+      wss.close();
+    }
     if (server?.listening) {
       await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections?.();
+        if (!hadClients) {
+          server.close(() => resolve());
+          server.closeAllConnections?.();
+          return;
+        }
+        const timer = setTimeout(() => {
+          if (wss) {
+            for (const client of wss.clients) {
+              try {
+                client.terminate();
+              } catch {
+                // Ignore.
+              }
+            }
+          }
+          server.closeAllConnections?.();
+          resolve();
+        }, 250);
+        timer.unref?.();
+        server.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+        server.closeIdleConnections?.();
       });
     }
   }
@@ -224,6 +267,7 @@ export class LocalControllerServer {
       res.setHeader("Vary", "Origin");
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
       res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Paseo-Portal-Local");
+      res.setHeader("Access-Control-Allow-Private-Network", "true");
       res.setHeader("Access-Control-Max-Age", "600");
     }
     return true;
@@ -248,12 +292,25 @@ export class LocalControllerServer {
       return;
     }
 
-    const parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      this.#writeJson(res, 400, { error: "Invalid request URL" });
+      return;
+    }
     const pathname = parsedUrl.pathname;
 
     try {
       if (req.method === "GET" && pathname === "/portal-local/v1/state") {
         this.#writeJson(res, 200, this.#service.getState());
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/portal-local/v1/settings/update") {
+        const body = UpdatePortalSettingsInputSchema.parse(await readJsonBody(req));
+        const state = this.#service.updateSettings(body);
+        this.#writeJson(res, 200, state);
         return;
       }
 
@@ -328,6 +385,25 @@ export class LocalControllerServer {
 
       this.#writeJson(res, 404, { error: "Not found" });
     } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        req.resume();
+        if (!res.headersSent && !res.destroyed) {
+          res.setHeader("Connection", "close");
+        }
+        this.#writeJson(res, 400, { error: err.message });
+        return;
+      }
+      if (err instanceof z.ZodError) {
+        const msg = err.issues
+          .map((issue) => (issue.path.length > 0 ? `${issue.path.join(".")}: ${issue.message}` : issue.message))
+          .join("; ");
+        this.#writeJson(res, 400, { error: msg || "Invalid request payload" });
+        return;
+      }
+      if (err instanceof SyntaxError) {
+        this.#writeJson(res, 400, { error: "Invalid JSON body" });
+        return;
+      }
       const msg = err instanceof Error ? err.message : "Bad request";
       this.#writeJson(res, 400, { error: msg });
     }
@@ -368,6 +444,7 @@ export class LocalControllerServer {
   }
 
   #writeJson(res: ServerResponse, statusCode: number, data: unknown): void {
+    if (res.headersSent || res.writableEnded || res.destroyed) return;
     const body = JSON.stringify(data);
     res.writeHead(statusCode, {
       "Content-Type": "application/json; charset=utf-8",
@@ -387,13 +464,20 @@ function firstHeader(req: IncomingMessage, name: string): string | undefined {
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const contentLengthHeader = firstHeader(req, "content-length");
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      throw new BodyTooLargeError();
+    }
+  }
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.byteLength;
     if (total > MAX_BODY_BYTES) {
-      throw new Error("Request body too large");
+      throw new BodyTooLargeError();
     }
     chunks.push(buf);
   }

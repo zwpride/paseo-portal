@@ -23,7 +23,9 @@
     "notifyOnNewPort": "发现新端口时显示提示",
     "notifyOnNewPortHint": "扫描到新的监听端口时在界面弹出轻量提示。",
     "save": "保存设置",
-    "saved": "设置已保存"
+    "saving": "保存中...",
+    "saved": "设置已保存",
+    "relayEndpointRequired": "Relay 中继地址不能为空"
   },
   "banner": {
     "installMacHint": "已自动发现远端服务。在 Paseo Desktop 中可直接点「内置 Web」免安装秒开；如需外部 Chrome / curl 访问本机端口，请在 Mac 安装一次 Paseo Portal。",
@@ -37,11 +39,30 @@
     "pathPlaceholder": "路径，如 /report/",
     "openButton": "浏览器",
     "openBuiltinWeb": "内置 Web",
-    "opening": "打开中...",
+    "opening": "连接中…",
     "refresh": "刷新",
+    "refreshed": "端口列表已刷新",
     "autoForwardOn": "自动转发: 开",
     "autoForwardOff": "自动转发: 关",
+    "autoForwardToastOn": "已开启新端口自动转发",
+    "autoForwardToastOff": "已关闭新端口自动转发",
+    "autoForwardLocalFallback": "已保存到远端主机；当前本机 Portal 版本较旧，升级后可同步自动转发开关。",
+    "localHostPrefix": "本机",
+    "localOnlyHint": "当前显示本机监听端口。如需转发远端端口，请在左上角切换到远端主机或确保远端主机在线且已安装 Portal。",
+    "invalidPort": "请输入有效端口号（1–65535）",
     "noRemoteHost": "未发现其他在线远端主机。请先在左上角切换到远端主机或确保远端已安装 Portal。"
+  },
+  "macGuide": {
+    "title": "在 Mac 上启用本地转发",
+    "description": "要在系统外部浏览器或 curl 中访问该远端服务，请在 Mac 上安装一次 Paseo Portal；在 Paseo Desktop 中也可以免安装直接用内置 Web 打开。",
+    "targetLabel": "目标服务",
+    "installLabel": "在 Mac 终端执行以下安装命令：",
+    "copyCmd": "复制 Mac 安装命令",
+    "retryOpen": "我已安装，重试并打开浏览器",
+    "retrying": "检测中…",
+    "stillNotFound": "尚未检测到本机 Portal 转发服务，请确认安装完成后再重试。",
+    "openBuiltinWeb": "免安装：直接用 Paseo 内置 Web 打开",
+    "close": "关闭"
   },
   "detected": {
     "title": "检测到的远端服务",
@@ -56,7 +77,10 @@
     "restore": "恢复",
     "ignoredTitle": "已忽略的端口",
     "forwardedPrefix": "本地",
-    "newPortToast": "检测到新服务"
+    "newPortToast": "检测到新服务",
+    "ignoredToast": "已忽略该端口",
+    "restoredToast": "已恢复该端口",
+    "openFailed": "无法打开链接"
   },
   "forwards": {
     "title": "正在转发",
@@ -66,7 +90,15 @@
     "copy": "复制地址",
     "copyLan": "复制局域网链接",
     "copied": "已复制本地地址",
+    "copyFailed": "复制失败",
     "copiedLan": "已复制局域网共享链接（含鉴权）",
+    "openedInBrowser": "已在浏览器打开",
+    "stoppedToast": "已停止转发",
+    "removedToast": "已移除转发",
+    "reconnectingToast": "正在重连…",
+    "visibilityLanToast": "已切换为局域网共享",
+    "visibilityPrivateToast": "已切换为本机私有",
+    "builtinWebUnavailable": "内置 Web 需要 Paseo Desktop，且目标主机上至少有一个已打开的工作区。",
     "visibilityPrivate": "本机私有",
     "visibilityLan": "局域网共享",
     "edit": "编辑",
@@ -89,10 +121,13 @@
     "localPortPlaceholder": "0（自动优先同号端口）",
     "autoForward": "发现时自动转发此端口",
     "save": "保存",
-    "cancel": "取消"
+    "cancel": "取消",
+    "invalidLocalPort": "本地端口必须为 0 或 1–65535",
+    "savedToast": "端口设置已保存"
   },
   "pill": {
     "popoverTitle": "工作区运行中的服务",
+    "open": "打开",
     "openPanel": "打开 Ports 面板",
     "empty": "当前工作区暂未检测到监听端口"
   },

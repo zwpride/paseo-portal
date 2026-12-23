@@ -53,9 +53,14 @@ function probeSingleHost(
 ): Promise<{ ok: true; result: PortProbeResult } | { ok: false; code?: string }> {
   return new Promise((resolve) => {
     let settled = false;
+    let wallTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (outcome: { ok: true; result: PortProbeResult } | { ok: false; code?: string }) => {
       if (settled) return;
       settled = true;
+      if (wallTimer) {
+        clearTimeout(wallTimer);
+        wallTimer = null;
+      }
       resolve(outcome);
     };
 
@@ -67,7 +72,7 @@ function probeSingleHost(
         method: "GET",
         headers: {
           Accept: "text/html,application/json;q=0.9,*/*;q=0.1",
-          "User-Agent": "Paseo-Portal-Probe/0.3",
+          "User-Agent": "Paseo-Portal-Probe/1.0",
           Connection: "close",
         },
         timeout: timeoutMs,
@@ -123,6 +128,12 @@ function probeSingleHost(
       const code = (err as NodeJS.ErrnoException).code;
       finish({ ok: false, code });
     });
+
+    wallTimer = setTimeout(() => {
+      req.destroy();
+      finish({ ok: false, code: "ETIMEDOUT" });
+    }, timeoutMs);
+    wallTimer.unref?.();
 
     req.end();
   });

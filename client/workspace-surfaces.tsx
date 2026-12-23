@@ -1,4 +1,5 @@
 import {
+  openExternalUrl,
   useAgent,
   useTranslation,
   useWorkspace,
@@ -14,12 +15,18 @@ import {
   copyText,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { messages } from "./messages.js";
+import { formatErrorMessage, normalizeLocalPath } from "./portal-helpers.js";
 import { PortalPortsView } from "./portal-screen.js";
 import { matchesWorkspaceDir, useSharedPortalState } from "./shared-state.js";
 
-export function PortalWorkspacePanel(props: PluginWorkspacePanelProps) {
+export interface PortalWorkspacePanelParams {
+  readonly port?: number;
+  readonly path?: string;
+}
+
+export function PortalWorkspacePanel(props: PluginWorkspacePanelProps<PortalWorkspacePanelParams>) {
   const workspace = useWorkspace(props.workspaceId);
   return (
     <PortalPortsView
@@ -29,6 +36,9 @@ export function PortalWorkspacePanel(props: PluginWorkspacePanelProps) {
       navigation={props.navigation}
       activeWorkspaceId={props.workspaceId}
       filterWorkspaceCwd={workspace?.directory}
+      initialPort={props.params?.port}
+      initialPath={props.params?.path}
+      initialRevision={props.revision}
       compactHeader
     />
   );
@@ -44,6 +54,18 @@ export function PortalWorkspaceBadge({ host, workspaceId }: PluginWorkspaceRowBa
   if (ports.length === 0) return null;
   const label = ports.length === 1 ? `:${ports[0].port}` : `:${ports[0].port} +${ports.length - 1}`;
   return <WorkspaceRowBadge icon="Waypoints" tone="success" label={label} />;
+}
+
+function popoverButtonStyle(
+  state: { pressed: boolean; hovered?: boolean },
+  base: ViewStyle,
+): ViewStyle {
+  return {
+    ...base,
+    opacity: state.pressed ? 0.72 : state.hovered ? 0.92 : 1,
+    transform: [{ scale: state.pressed ? 0.97 : 1 }],
+    ...({ cursor: "pointer" } as ViewStyle),
+  };
 }
 
 function ComposerPortsPopover({
@@ -63,73 +85,120 @@ function ComposerPortsPopover({
   );
 
   return (
-    <View style={{ padding: 12, gap: 8, minWidth: 260, backgroundColor: colors.surface1 }}>
+    <View style={{ padding: 12, gap: 8, minWidth: 280, backgroundColor: colors.surface1 }}>
       <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: "700" }}>
         {t("pill.popoverTitle")}
       </Text>
       {ports.length === 0 ? (
         <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{t("pill.empty")}</Text>
       ) : (
-        ports.map((svc) => (
-          <View
-            key={svc.port}
-            style={{
-              flexDirection: "row",
-              justifyContent: "space-between",
-              alignItems: "center",
-              padding: 8,
-              borderRadius: 6,
-              borderWidth: 1,
-              borderColor: colors.border,
-              backgroundColor: colors.surface0,
-              gap: 8,
-            }}
-          >
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>
-                :{svc.port} {svc.label}
-              </Text>
-              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
-                {svc.defaultPath}
-              </Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                void copyText(`http://127.0.0.1:${svc.port}${svc.defaultPath}`)
-                  .then(() => toast.show(t("forwards.copied"), { variant: "success" }))
-                  .catch(() => undefined);
-                close();
-              }}
+        ports.map((svc) => {
+          const serviceUrl = `http://127.0.0.1:${svc.port}${normalizeLocalPath(svc.defaultPath)}`;
+          return (
+            <View
+              key={svc.port}
               style={{
-                paddingHorizontal: 8,
-                paddingVertical: 4,
-                borderRadius: 5,
-                backgroundColor: colors.surface2,
+                flexDirection: "row",
+                justifyContent: "space-between",
+                alignItems: "center",
+                padding: 8,
+                borderRadius: 6,
                 borderWidth: 1,
                 borderColor: colors.border,
+                backgroundColor: colors.surface0,
+                gap: 8,
               }}
             >
-              <Text style={{ color: colors.foreground, fontSize: 11, fontWeight: "600" }}>
-                {t("forwards.copy")}
-              </Text>
-            </Pressable>
-          </View>
-        ))
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>
+                  :{svc.port} {svc.label}
+                </Text>
+                <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>
+                  {svc.defaultPath}
+                </Text>
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void openExternalUrl(serviceUrl)
+                      .then(() => {
+                        toast.show(`${t("forwards.openedInBrowser")}: ${serviceUrl}`, { variant: "info" });
+                        close();
+                      })
+                      .catch((err) => {
+                        toast.error(formatErrorMessage(err, t("detected.openFailed")));
+                        close();
+                      });
+                  }}
+                  style={(pressState) =>
+                    popoverButtonStyle(pressState as { pressed: boolean; hovered?: boolean }, {
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 5,
+                      backgroundColor: colors.accent,
+                      borderWidth: 1,
+                      borderColor: colors.accent,
+                    })
+                  }
+                >
+                  <Text style={{ color: colors.accentForeground, fontSize: 11, fontWeight: "600" }}>
+                    {t("pill.open")}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    void copyText(serviceUrl)
+                      .then(() => {
+                        toast.show(t("forwards.copied"), { variant: "success" });
+                        close();
+                      })
+                      .catch((err) => {
+                        toast.error(formatErrorMessage(err, t("forwards.copyFailed")));
+                        close();
+                      });
+                  }}
+                  style={(pressState) =>
+                    popoverButtonStyle(pressState as { pressed: boolean; hovered?: boolean }, {
+                      paddingHorizontal: 8,
+                      paddingVertical: 4,
+                      borderRadius: 5,
+                      backgroundColor: colors.surface2,
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                    })
+                  }
+                >
+                  <Text style={{ color: colors.foreground, fontSize: 11, fontWeight: "600" }}>
+                    {t("forwards.copy")}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          );
+        })
       )}
       <Pressable
         accessibilityRole="button"
         onPress={() => {
-          void layout.open({ panelId: "ports" }, { placement: { type: "beside" } });
-          close();
+          try {
+            layout.open({ panelId: "ports" }, { placement: { type: "beside" } });
+          } catch (err) {
+            toast.error(formatErrorMessage(err));
+          } finally {
+            close();
+          }
         }}
-        style={{
-          marginTop: 4,
-          paddingVertical: 7,
-          borderRadius: 6,
-          backgroundColor: colors.accent,
-          alignItems: "center",
-        }}
+        style={(pressState) =>
+          popoverButtonStyle(pressState as { pressed: boolean; hovered?: boolean }, {
+            marginTop: 4,
+            paddingVertical: 7,
+            borderRadius: 6,
+            backgroundColor: colors.accent,
+            alignItems: "center",
+          })
+        }
       >
         <Text style={{ color: colors.accentForeground, fontSize: 12, fontWeight: "600" }}>
           {t("pill.openPanel")}

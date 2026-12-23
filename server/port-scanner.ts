@@ -106,6 +106,13 @@ function parseProcNetFile(
   return result;
 }
 
+export function normalizeProcessName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "service";
+  const normalized = trimmed.replace(/^(.+)-(?:MainThread|WorkerThread|IOThread)$/i, "$1");
+  return normalized.trim() || trimmed;
+}
+
 async function readProcessInfo(pid: number): Promise<{
   processName: string;
   commandLine: string;
@@ -115,7 +122,8 @@ async function readProcessInfo(pid: number): Promise<{
   let commandLine = "";
   let cwd = "";
   try {
-    processName = (await readFile(`/proc/${pid}/comm`, "utf8")).trim() || processName;
+    const rawComm = (await readFile(`/proc/${pid}/comm`, "utf8")).trim();
+    processName = rawComm ? normalizeProcessName(rawComm) : processName;
   } catch {
     // Ignore permission errors.
   }
@@ -298,12 +306,14 @@ async function scanDarwinLsof(): Promise<RawListener[]> {
   }
 }
 
-function classifyService(raw: RawListener): {
+export function classifyService(raw: RawListener): {
   label: string;
   defaultPath: string;
   framework?: string;
 } {
-  const hay = `${raw.processName} ${raw.commandLine} ${raw.cwd}`.toLowerCase();
+  const processName = normalizeProcessName(raw.processName || "service");
+  const procAndCmd = `${processName} ${raw.commandLine}`.toLowerCase();
+  const hay = `${procAndCmd} ${raw.cwd}`.toLowerCase();
   if (hay.includes("experiment-dashboard") || hay.includes("experimentdashboard")) {
     return { label: "实验对比面板", defaultPath: "/report/", framework: "dashboard" };
   }
@@ -334,18 +344,26 @@ function classifyService(raw: RawListener): {
   if (hay.includes("http.server")) {
     return { label: "Python HTTP", defaultPath: "/", framework: "http.server" };
   }
-  if (raw.processName.toLowerCase().includes("nginx")) {
+  if (
+    procAndCmd.includes("/vscode/out/node/entry") ||
+    procAndCmd.includes("code-server") ||
+    procAndCmd.includes("serve-web") ||
+    procAndCmd.includes("openvscode-server")
+  ) {
+    return { label: "VS Code Web", defaultPath: "/", framework: "vscode-web" };
+  }
+  if (processName.toLowerCase().includes("nginx")) {
     return { label: "Nginx", defaultPath: "/", framework: "nginx" };
   }
-  if (raw.processName.toLowerCase().includes("caddy")) {
+  if (processName.toLowerCase().includes("caddy")) {
     return { label: "Caddy", defaultPath: "/", framework: "caddy" };
   }
   const cwdBase = raw.cwd ? basename(raw.cwd) : "";
   const label =
-    raw.processName && raw.processName !== "service"
+    processName && processName !== "service"
       ? cwdBase && cwdBase !== "/"
-        ? `${raw.processName} (${cwdBase})`
-        : raw.processName
+        ? `${processName} (${cwdBase})`
+        : processName
       : `Port ${raw.port}`;
   return { label: label.slice(0, 120), defaultPath: "/" };
 }
@@ -427,16 +445,18 @@ export class PortScanner {
       if (shouldIgnoreListener(raw, excludedPorts)) continue;
       if (byPort.has(raw.port)) {
         const existing = byPort.get(raw.port)!;
-        if (existing.processName === "agent" && raw.processName && raw.processName !== "service") {
-          existing.processName = raw.processName.slice(0, 120);
+        const normalizedProc = normalizeProcessName(raw.processName || "service");
+        if (existing.processName === "agent" && normalizedProc !== "service") {
+          existing.processName = normalizedProc.slice(0, 120);
           if (raw.commandLine) existing.commandLine = raw.commandLine.slice(0, 380);
         }
         continue;
       }
-      const classified = classifyService(raw);
+      const normalizedProc = normalizeProcessName(raw.processName || "service");
+      const classified = classifyService({ ...raw, processName: normalizedProc });
       byPort.set(raw.port, {
         port: raw.port,
-        processName: (raw.processName || "service").slice(0, 120),
+        processName: normalizedProc.slice(0, 120),
         commandLine: raw.commandLine ? raw.commandLine.slice(0, 380) : undefined,
         label: classified.label,
         defaultPath: classified.defaultPath,

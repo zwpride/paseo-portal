@@ -266,6 +266,16 @@ export const PortalHostSettingsSchema = z.object({
 });
 export type PortalHostSettings = z.infer<typeof PortalHostSettingsSchema>;
 
+export const UpdatePortalSettingsInputSchema = z.object({
+  relayEndpoint: z.string().min(1).max(255).optional(),
+  relayUseTls: z.boolean().optional(),
+  requireLocalAuth: z.boolean().optional(),
+  defaultAutoOpen: z.boolean().optional(),
+  autoForwardNewPorts: z.boolean().optional(),
+  notifyOnNewPort: z.boolean().optional(),
+});
+export type UpdatePortalSettingsInput = z.infer<typeof UpdatePortalSettingsInputSchema>;
+
 export const PortalFullStateSchema = z.object({
   version: z.string().min(1),
   hostLabel: z.string().min(1),

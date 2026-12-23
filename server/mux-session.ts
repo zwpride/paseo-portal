@@ -349,6 +349,8 @@ export class PortalMuxSession {
     this.#dataQueues.clear();
     this.#dataOrder = [];
     this.#dataOrderSet.clear();
+    this.#sendCredits.clear();
+    this.#closedStreams.clear();
     this.#unackedConsumed.clear();
     for (const waiters of this.#creditWaiters.values()) {
       for (const wake of waiters) wake();

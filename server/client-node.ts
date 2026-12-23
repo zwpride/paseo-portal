@@ -84,6 +84,36 @@ interface PendingHttpStream {
   finished: boolean;
 }
 
+const MAX_WS_REASSEMBLY_BYTES = 32 * 1024 * 1024;
+
+function terminateChildProcess(child: ChildProcess, graceMs = 1500): void {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (!child.killed) {
+      child.kill("SIGTERM");
+    }
+  } catch {
+    return;
+  }
+  const killTimer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Process already exited.
+      }
+    }
+  }, graceMs);
+  killTimer.unref?.();
+  const clearKillTimer = () => {
+    clearTimeout(killTimer);
+    child.off("exit", clearKillTimer);
+    child.off("close", clearKillTimer);
+  };
+  child.once("exit", clearKillTimer);
+  child.once("close", clearKillTimer);
+}
+
 interface PendingWsStream {
   kind: "ws";
   streamId: number;
@@ -97,7 +127,7 @@ interface PendingWsStream {
   clientWs: WebSocket | null;
   opened: boolean;
   finished: boolean;
-  reassembly: { chunks: Uint8Array[]; isBinary: boolean } | null;
+  reassembly: { chunks: Uint8Array[]; totalBytes: number; isBinary: boolean } | null;
 }
 
 type ClientStream = PendingHttpStream | PendingWsStream;
@@ -262,11 +292,7 @@ function createChildProcessDuplex(child: ChildProcess): Duplex {
       child.stdin.write(chunk, encoding, callback);
     },
     destroy(err, callback) {
-      try {
-        if (!child.killed) child.kill();
-      } catch {
-        // Ignore.
-      }
+      terminateChildProcess(child);
       callback(err);
     },
   });
@@ -590,9 +616,21 @@ export class PortalClientNode {
       this.#handleLocalUpgrade(runtime, req, socket, head);
     });
 
-    await this.#listenWithFallback(server, config.preferredLocalPort, config.remotePort, bindHost);
+    try {
+      await this.#listenWithFallback(server, config.preferredLocalPort, config.remotePort, bindHost);
+    } catch (err) {
+      wss.close();
+      if (server.listening) {
+        server.close();
+        server.closeAllConnections?.();
+      }
+      throw err;
+    }
     const addr = server.address();
     if (!addr || typeof addr === "string") {
+      wss.close();
+      server.close();
+      server.closeAllConnections?.();
       throw new Error("Unable to bind local listener.");
     }
     runtime.actualPort = addr.port;
@@ -702,6 +740,9 @@ export class PortalClientNode {
       }
     }
 
+    for (const client of runtime.wss.clients) {
+      safeCloseWebSocket(client, 1001, "forward stopped");
+    }
     runtime.wss.close();
     if (runtime.server.listening) {
       await new Promise<void>((resolve) => {
@@ -962,6 +1003,8 @@ export class PortalClientNode {
     } catch {
       return false;
     }
+    // Drain stderr so ssh warnings/banners can never fill the pipe buffer and hang the child.
+    child.stderr?.resume();
 
     const duplex = createChildProcessDuplex(child);
     const ws = new WebSocket("ws://127.0.0.1/portal", {
@@ -978,11 +1021,7 @@ export class PortalClientNode {
       child,
     );
     if (!ok) {
-      try {
-        if (!child.killed) child.kill();
-      } catch {
-        // Ignore.
-      }
+      terminateChildProcess(child);
     }
     return ok;
   }
@@ -1010,6 +1049,11 @@ export class PortalClientNode {
     authTimeoutMs: number,
     sshProc?: ChildProcess,
   ): Promise<boolean> {
+    // Always attach a persistent error handler before closing/awaiting so cancelled dials cannot emit unhandled errors.
+    ws.on("error", () => {
+      this.#logger.debug(`client ${kind} socket error (${conn.host.label})`);
+    });
+
     if (conn.stopped || conn.dialGen !== gen) {
       safeCloseWebSocket(ws, 1000, "cancelled");
       return false;
@@ -1062,10 +1106,6 @@ export class PortalClientNode {
 
     ws.on("pong", () => {
       conn.mux?.markInboundAlive();
-    });
-
-    ws.on("error", () => {
-      this.#logger.debug(`client ${kind} socket error (${conn.host.label})`);
     });
 
     ws.on("close", (code, reason) => {
@@ -1133,6 +1173,7 @@ export class PortalClientNode {
             }
           },
           onclose: () => {
+            earlyMessages.length = 0;
             if (conn.dialGen === gen) {
               done(false);
             }
@@ -1155,6 +1196,7 @@ export class PortalClientNode {
           }
         })
         .catch(() => {
+          earlyMessages.length = 0;
           if (conn.dialGen === gen) {
             this.#logger.debug(`Noise handshake failed via ${kind} (${conn.host.label})`);
             done(false);
@@ -1257,11 +1299,7 @@ export class PortalClientNode {
     mux?.close(1012, reason);
     if (ws) safeCloseWebSocket(ws, 1012, reason);
     if (sshProc) {
-      try {
-        if (!sshProc.killed) sshProc.kill();
-      } catch {
-        // Ignore.
-      }
+      terminateChildProcess(sshProc);
     }
     if (extCleanup) {
       try {
@@ -1740,7 +1778,18 @@ export class PortalClientNode {
 
     if (!isFin) {
       if (!stream.reassembly) {
-        stream.reassembly = { chunks: [], isBinary };
+        stream.reassembly = { chunks: [], totalBytes: 0, isBinary };
+      }
+      stream.reassembly.totalBytes += frame.payload.byteLength;
+      if (stream.reassembly.totalBytes > MAX_WS_REASSEMBLY_BYTES) {
+        stream.reassembly = null;
+        conn.streams.delete(frame.streamId);
+        conn.mux?.releaseStream(frame.streamId, { dropQueued: true });
+        this.#abortClientStream(
+          stream,
+          createPortalFault("PROTOCOL_UNSUPPORTED", "WebSocket message exceeded size limit."),
+        );
+        return;
       }
       stream.reassembly.chunks.push(new Uint8Array(frame.payload));
       ackConsumed(frame.payload.byteLength);

@@ -23,7 +23,9 @@
     "notifyOnNewPort": "Notify on new listening ports",
     "notifyOnNewPortHint": "Show a subtle toast when a new listening service appears.",
     "save": "Save settings",
-    "saved": "Settings saved"
+    "saving": "Saving...",
+    "saved": "Settings saved",
+    "relayEndpointRequired": "Relay endpoint is required"
   },
   "banner": {
     "installMacHint": "Remote services discovered. Use \"In-App Web\" directly in Paseo Desktop with zero install, or install Paseo Portal once on your Mac for external Chrome / curl access.",
@@ -39,9 +41,28 @@
     "openBuiltinWeb": "In-App Web",
     "opening": "Opening...",
     "refresh": "Refresh",
+    "refreshed": "Ports refreshed",
     "autoForwardOn": "Auto-Forward: On",
     "autoForwardOff": "Auto-Forward: Off",
+    "autoForwardToastOn": "Auto-forward enabled for newly detected HTTP ports",
+    "autoForwardToastOff": "Auto-forward disabled",
+    "autoForwardLocalFallback": "Saved on remote host. Upgrade your local Portal plugin to sync auto-forward locally.",
+    "localHostPrefix": "This machine",
+    "localOnlyHint": "Showing local listening ports on this machine. Switch to a remote host or connect a peer to forward remote ports.",
+    "invalidPort": "Please enter a valid port (1–65535)",
     "noRemoteHost": "No other online remote host found yet. Switch to a remote host or ensure Portal is installed there."
+  },
+  "macGuide": {
+    "title": "Set up local forwarding on Mac",
+    "description": "To open this remote service in your external browser or via curl, install Paseo Portal once on your Mac. Or open it right away inside Paseo Desktop.",
+    "targetLabel": "Target service",
+    "installLabel": "Run this command on your Mac:",
+    "copyCmd": "Copy Mac install command",
+    "retryOpen": "I've installed it — retry & open browser",
+    "retrying": "Checking...",
+    "stillNotFound": "Local Portal controller not detected yet. Finish installing on your Mac and try again.",
+    "openBuiltinWeb": "No install: open in Paseo In-App Web",
+    "close": "Close"
   },
   "detected": {
     "title": "Detected services",
@@ -56,7 +77,10 @@
     "restore": "Restore",
     "ignoredTitle": "Ignored ports",
     "forwardedPrefix": "Local",
-    "newPortToast": "New service detected"
+    "newPortToast": "New service detected",
+    "ignoredToast": "Port ignored",
+    "restoredToast": "Port restored",
+    "openFailed": "Failed to open URL"
   },
   "forwards": {
     "title": "Forwarded ports",
@@ -66,7 +90,15 @@
     "copy": "Copy URL",
     "copyLan": "Copy LAN URL",
     "copied": "Copied local URL",
+    "copyFailed": "Copy failed",
     "copiedLan": "Copied authenticated LAN share URL",
+    "openedInBrowser": "Opened in browser",
+    "stoppedToast": "Forward stopped",
+    "removedToast": "Forward removed",
+    "reconnectingToast": "Reconnecting...",
+    "visibilityLanToast": "Switched to LAN sharing",
+    "visibilityPrivateToast": "Switched to private loopback",
+    "builtinWebUnavailable": "Built-in Web tab requires Paseo Desktop and an open workspace on the target host.",
     "visibilityPrivate": "Private",
     "visibilityLan": "LAN",
     "edit": "Edit",
@@ -89,10 +121,13 @@
     "localPortPlaceholder": "0 (prefer same port)",
     "autoForward": "Auto-forward this port when detected",
     "save": "Save",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "invalidLocalPort": "Local port must be 0 or 1–65535",
+    "savedToast": "Port settings saved"
   },
   "pill": {
     "popoverTitle": "Workspace services",
+    "open": "Open",
     "openPanel": "Open Ports panel",
     "empty": "No listening ports detected for this workspace"
   },

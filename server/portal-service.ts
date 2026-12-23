@@ -41,7 +41,7 @@ import {
   type PortalStorage,
 } from "./storage.js";
 
-const PLUGIN_VERSION = "0.3.0";
+const PLUGIN_VERSION = "1.0.0";
 
 export interface PortalServiceOptions {
   storage?: PortalStorage;
@@ -82,6 +82,7 @@ export class PortalService {
   #discoveryListeners = new Set<() => void>();
   #sshTargetOverrides = new Map<string, string | null>();
   #started = false;
+  #stopPromise: Promise<void> | null = null;
   #emitScheduled = false;
 
   constructor(options: PortalServiceOptions = {}) {
@@ -251,13 +252,16 @@ export class PortalService {
     this.#saveConfig();
 
     await this.#localController.start();
+    if (!this.#started) return;
 
     if (this.#config.sharingEnabled !== false) {
       this.#remoteNode.start();
       await this.#remoteNode.waitForDirectReady();
+      if (!this.#started) return;
     }
 
     await this.#runPortScan(false);
+    if (!this.#started) return;
     if (this.#portScanIntervalMs > 0) {
       this.#scanTimer = setInterval(() => {
         if (!this.#started) return;
@@ -267,6 +271,7 @@ export class PortalService {
     }
 
     for (const fwd of this.#config.forwards ?? []) {
+      if (!this.#started) return;
       if (fwd.enabled) {
         try {
           await this.#clientNode.openForward(fwd);
@@ -279,20 +284,27 @@ export class PortalService {
   }
 
   async stop(): Promise<void> {
+    if (this.#stopPromise) return await this.#stopPromise;
     this.#started = false;
-    if (this.#scanTimer) {
-      clearInterval(this.#scanTimer);
-      this.#scanTimer = null;
-    }
-    await this.#localController.stop();
-    this.#remoteNode.stop();
-    await this.#clientNode.stopAll();
-    for (const entry of this.#staticServers.values()) {
-      await entry.server.stop();
-    }
-    this.#staticServers.clear();
-    this.#listeners.clear();
-    this.#discoveryListeners.clear();
+    this.#stopPromise = (async () => {
+      if (this.#scanTimer) {
+        clearInterval(this.#scanTimer);
+        this.#scanTimer = null;
+      }
+      await this.#localController.stop();
+      this.#remoteNode.stop();
+      await this.#clientNode.stopAll();
+      const staticEntries = Array.from(this.#staticServers.values());
+      this.#staticServers.clear();
+      for (const entry of staticEntries) {
+        await entry.server.stop();
+      }
+      this.#listeners.clear();
+      this.#discoveryListeners.clear();
+    })().finally(() => {
+      this.#stopPromise = null;
+    });
+    return await this.#stopPromise;
   }
 
   subscribe(listener: (state: PortalFullState) => void): () => void {
