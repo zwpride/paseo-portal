@@ -59,9 +59,11 @@ export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteL
     mkdirSync(join(stagingDir, "assets"), { recursive: true });
 
     // Pre-bundled dependencies eliminate npm/git/internet requirements on target hosts.
+    // Omit `build` completely because Paseo's PluginManifestSchema rejects an empty array (`min(1)`).
+    const { build: _omitBuild, ...selfBundleManifest } = manifest;
     writeFileSync(
       join(stagingDir, "paseo-plugin.json"),
-      JSON.stringify({ ...manifest, build: [] }, null, 2) + "\n",
+      JSON.stringify(selfBundleManifest, null, 2) + "\n",
       "utf8",
     );
     writeFileSync(

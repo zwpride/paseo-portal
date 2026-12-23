@@ -10,7 +10,7 @@ export function buildLocalOfflineBundleFilename(version = OFFLINE_BUNDLE_VERSION
 
 export function buildLocalOfflineInstallCmd(version = OFFLINE_BUNDLE_VERSION): string {
   const filename = buildLocalOfflineBundleFilename(version);
-  return `mkdir -p ~/.paseo/portal-pkg/paseo-portal && tar -xzf ~/Downloads/${filename} -C ~/.paseo/portal-pkg/paseo-portal && (paseo plugin install ~/.paseo/portal-pkg/paseo-portal || /Applications/Paseo.app/Contents/Resources/bin/paseo plugin install ~/.paseo/portal-pkg/paseo-portal)`;
+  return `P=$(command -v paseo || echo /Applications/Paseo.app/Contents/Resources/bin/paseo); mkdir -p ~/.paseo/portal-pkg/paseo-portal && tar -xzf ~/Downloads/${filename} -C ~/.paseo/portal-pkg/paseo-portal && "$P" daemon config set pluginsEnabled true && "$P" reload && (("$P" plugin ls --json 2>/dev/null | grep -qF "paseo-portal" && "$P" plugin remove paseo-portal) || true) && "$P" plugin install ~/.paseo/portal-pkg/paseo-portal`;
 }
 
 export interface WorkspaceRefLike {

@@ -241,6 +241,29 @@ def read_json(path):
     except Exception:
         return None
 
+def write_json_atomic(path, data):
+    tmp = f"{path}.portal-tmp-{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\\n")
+    os.replace(tmp, path)
+
+config_path = os.path.join(paseo_home, "config.json")
+cfg = read_json(config_path)
+if not isinstance(cfg, dict):
+    cfg = {}
+need_cfg_reload = False
+if cfg.get("pluginsEnabled") is not True:
+    print("[PORTAL_LOG] Enabling pluginsEnabled in config.json...")
+    cfg["pluginsEnabled"] = True
+    os.makedirs(paseo_home, exist_ok=True)
+    write_json_atomic(config_path, cfg)
+    need_cfg_reload = True
+
+existing_plugin = (cfg.get("plugins") or {}).get("paseo-portal") if isinstance(cfg.get("plugins"), dict) else None
+existing_path = existing_plugin.get("path") if isinstance(existing_plugin, dict) else None
+
 pid_info = read_json(os.path.join(paseo_home, "paseo.pid")) or {}
 endpoint = pid_info.get("ownerEndpoint")
 if not endpoint:
@@ -367,6 +390,17 @@ def unwrap(msg):
         return msg["message"]
     return msg
 
+def wait_for_response(req_id, resp_type, max_msgs=80):
+    for _ in range(max_msgs):
+        m = unwrap(recv_json())
+        t = m.get("type")
+        payload = m.get("payload") if isinstance(m.get("payload"), dict) else {}
+        if t == resp_type and payload.get("requestId") == req_id:
+            return payload, None
+        if t == "rpc_error" and payload.get("requestId") == req_id:
+            return None, payload.get("error") or payload
+    return None, f"Timed out waiting for {resp_type}"
+
 status_ok = False
 for _ in range(40):
     m = unwrap(recv_json())
@@ -381,37 +415,64 @@ if not status_ok:
     print("Did not receive daemon status after hello")
     sys.exit(4)
 
-req_id = "portal_install_1"
-send_json({
-    "type": "session",
-    "message": {
-        "type": "plugin.directory.install.request",
-        "requestId": req_id,
-        "path": dest,
-        "id": "paseo-portal",
-    },
-})
+if need_cfg_reload:
+    send_json({
+        "type": "session",
+        "message": {
+            "type": "daemon.config.reload.request",
+            "requestId": "portal_reload_cfg",
+        },
+    })
+    wait_for_response("portal_reload_cfg", "daemon.config.reload.response", 40)
 
-for _ in range(80):
-    m = unwrap(recv_json())
-    t = m.get("type")
-    payload = m.get("payload") if isinstance(m.get("payload"), dict) else {}
-    if t == "plugin.directory.install.response" and payload.get("requestId") == req_id:
-        plugin = payload.get("plugin") or {}
-        err = plugin.get("error")
-        if err:
-            print(f"Daemon plugin error: {err}")
-            sys.exit(5)
-        print(f"[PORTAL_LOG] Daemon socket installed plugin status={plugin.get('status')}")
-        send_frame(0x8, b"")
-        sock.close()
-        sys.exit(0)
-    if t == "rpc_error" and payload.get("requestId") == req_id:
-        print(f"Daemon rpc_error: {payload.get('error') or payload}")
+if existing_plugin is not None and existing_path == dest:
+    send_json({
+        "type": "session",
+        "message": {
+            "type": "plugin.reload.request",
+            "requestId": "portal_reload_1",
+            "pluginId": "paseo-portal",
+        },
+    })
+    payload, rpc_err = wait_for_response("portal_reload_1", "plugin.reload.response")
+    if rpc_err is not None:
+        print(f"Daemon reload rpc_error: {rpc_err}")
         sys.exit(5)
+    plugin = (payload or {}).get("plugin") or {}
+else:
+    if existing_plugin is not None:
+        send_json({
+            "type": "session",
+            "message": {
+                "type": "plugin.remove.request",
+                "requestId": "portal_rm_1",
+                "pluginId": "paseo-portal",
+            },
+        })
+        wait_for_response("portal_rm_1", "plugin.remove.response", 40)
+    send_json({
+        "type": "session",
+        "message": {
+            "type": "plugin.directory.install.request",
+            "requestId": "portal_install_1",
+            "path": dest,
+            "id": "paseo-portal",
+        },
+    })
+    payload, rpc_err = wait_for_response("portal_install_1", "plugin.directory.install.response")
+    if rpc_err is not None:
+        print(f"Daemon rpc_error: {rpc_err}")
+        sys.exit(5)
+    plugin = (payload or {}).get("plugin") or {}
 
-print("Timed out waiting for plugin.directory.install.response")
-sys.exit(6)
+err = plugin.get("error")
+if err:
+    print(f"Daemon plugin error: {err}")
+    sys.exit(5)
+print(f"[PORTAL_LOG] Daemon socket installed plugin status={plugin.get('status')}")
+send_frame(0x8, b"")
+sock.close()
+sys.exit(0)
 `.trim();
 
 export function buildPosixInstallScript(mode: "argv" | "stdin" = "argv"): string {
@@ -585,17 +646,43 @@ install_via_owner_socket() {
 PASEO_BIN="$(find_paseo || true)"
 if [ -n "$PASEO_BIN" ]; then
   log "Found paseo CLI: $PASEO_BIN"
-  if "$PASEO_BIN" plugin ls --json 2>/dev/null | grep -qF "$DEST"; then
+  PLUGINS_ENABLED_OUT="$("$PASEO_BIN" daemon config get pluginsEnabled 2>/dev/null || true)"
+  if ! printf '%s' "$PLUGINS_ENABLED_OUT" | tr -d ' \\t\\r\\n' | grep -qF '"value":true'; then
+    log "Enabling Paseo plugin runtime (pluginsEnabled=true)..."
+    "$PASEO_BIN" daemon config set pluginsEnabled true 2>&1 || true
+    "$PASEO_BIN" reload 2>&1 || true
+  fi
+
+  PLUGIN_LS_JSON="$("$PASEO_BIN" plugin ls --json 2>/dev/null || true)"
+  if printf '%s' "$PLUGIN_LS_JSON" | grep -qF "$DEST"; then
     log "Reloading existing paseo-portal..."
+    "$PASEO_BIN" plugin enable paseo-portal 2>&1 || true
     if ! "$PASEO_BIN" plugin reload paseo-portal 2>&1; then
       log "Reload failed; reinstalling from $DEST..."
-      "$PASEO_BIN" plugin rm paseo-portal 2>&1 || true
+      "$PASEO_BIN" plugin remove paseo-portal 2>&1 || true
       "$PASEO_BIN" plugin install "$DEST" 2>&1 || fail "paseo plugin install failed"
     fi
+  elif printf '%s' "$PLUGIN_LS_JSON" | tr -d ' \\t\\r\\n' | grep -qF '"id":"paseo-portal"'; then
+    log "Replacing existing paseo-portal with $DEST..."
+    "$PASEO_BIN" plugin remove paseo-portal 2>&1 || true
+    "$PASEO_BIN" plugin install "$DEST" 2>&1 || fail "paseo plugin install failed"
   else
     log "Installing paseo-portal from $DEST..."
-    "$PASEO_BIN" plugin rm paseo-portal 2>&1 || true
     "$PASEO_BIN" plugin install "$DEST" 2>&1 || fail "paseo plugin install failed"
+  fi
+
+  PLUGIN_STATUS_JSON="$("$PASEO_BIN" plugin ls paseo-portal --json 2>/dev/null || true)"
+  if printf '%s' "$PLUGIN_STATUS_JSON" | tr -d ' \\t\\r\\n' | grep -qF '"status":"disabled"'; then
+    log "Plugin installed as disabled; enabling plugin runtime and retrying..."
+    "$PASEO_BIN" daemon config set pluginsEnabled true 2>&1 || true
+    "$PASEO_BIN" reload 2>&1 || true
+    "$PASEO_BIN" plugin enable paseo-portal 2>&1 || true
+    PLUGIN_STATUS_JSON="$("$PASEO_BIN" plugin ls paseo-portal --json 2>/dev/null || true)"
+  fi
+  if printf '%s' "$PLUGIN_STATUS_JSON" | tr -d ' \\t\\r\\n' | grep -qF '"status":"failed"'; then
+    log "Plugin failed to start; printing recent logs:"
+    "$PASEO_BIN" plugin logs paseo-portal 2>&1 || true
+    fail "paseo-portal failed to start on target host"
   fi
 else
   log "paseo CLI not found in PATH or standard locations; trying daemon socket fallback..."

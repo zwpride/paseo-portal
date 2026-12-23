@@ -110,6 +110,21 @@ function createFakeOwnerSocketServer(socketPath: string): Promise<{
           );
         } else if (
           msg.type === "session" &&
+          msg.message?.type === "daemon.config.reload.request"
+        ) {
+          socket.write(
+            encodeServerTextFrame(
+              JSON.stringify({
+                type: "session",
+                message: {
+                  type: "daemon.config.reload.response",
+                  payload: { requestId: msg.message.requestId, appliedPaths: ["pluginsEnabled"] },
+                },
+              }),
+            ),
+          );
+        } else if (
+          msg.type === "session" &&
           msg.message?.type === "plugin.directory.install.request"
         ) {
           installedPath = msg.message.path ?? null;
@@ -168,9 +183,17 @@ describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
       expect(pkg.version).toBe("0.4.0");
 
       const manifest = JSON.parse(readFileSync(join(extracted, "paseo-plugin.json"), "utf8")) as {
+        id?: string;
+        icon?: string;
+        requirements?: { paseo?: string };
         build?: unknown[];
       };
-      expect(manifest.build).toEqual([]);
+      // Paseo's PluginManifestSchema rejects `build: []` (`min(1)`), so pre-bundled manifests must omit `build`.
+      expect("build" in manifest).toBe(false);
+      expect(manifest.build).toBeUndefined();
+      expect(manifest.id).toBe("paseo-portal");
+      expect(manifest.icon).toMatch(/\.png$/i);
+      expect(manifest.requirements?.paseo).toBe(">=0.22.0");
 
       // Compile extracted self-contained files exactly like Paseo's compiler-build.js (format: cjs)
       const [clientCompile, serverCompile] = await Promise.all([
@@ -225,9 +248,36 @@ describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
       mkdirSync(fakeBin, { recursive: true });
       const logFile = join(tmpHome, "paseo-calls.log");
       const fakePaseo = join(fakeBin, "paseo");
+      const stateFile = join(tmpHome, "plugins-enabled.txt");
+      writeFileSync(stateFile, "false", "utf8");
       writeFileSync(
         fakePaseo,
-        `#!/bin/sh\necho "$@" >> "${logFile}"\nif [ "$1" = "plugin" ] && [ "$2" = "ls" ]; then echo "[]"; fi\necho "FAKE_PASEO_OK $@"\n`,
+        `#!/bin/sh
+echo "$@" >> "${logFile}"
+if [ "$1" = "plugin" ] && [ "$2" = "rm" ]; then
+  echo "error: unknown command 'rm'" >&2
+  exit 1
+fi
+if [ "$1" = "daemon" ] && [ "$2" = "config" ] && [ "$3" = "get" ] && [ "$4" = "pluginsEnabled" ]; then
+  val="$(cat "${stateFile}")"
+  printf '{"source":"configured","path":"pluginsEnabled","set":true,"value":%s}\\n' "$val"
+  exit 0
+fi
+if [ "$1" = "daemon" ] && [ "$2" = "config" ] && [ "$3" = "set" ] && [ "$4" = "pluginsEnabled" ]; then
+  printf '%s' "$5" > "${stateFile}"
+  echo "Updated pluginsEnabled=$5"
+  exit 0
+fi
+if [ "$1" = "plugin" ] && [ "$2" = "ls" ]; then
+  if [ "$3" = "paseo-portal" ]; then
+    echo '[{"id":"paseo-portal","status":"running","enabled":true}]'
+  else
+    echo "[]"
+  fi
+  exit 0
+fi
+echo "FAKE_PASEO_OK $@"
+`,
         "utf8",
       );
       chmodSync(fakePaseo, 0o755);
@@ -252,10 +302,16 @@ describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
       );
 
       expect(stdout).toContain("__PORTAL_INSTALL_OK__");
+      expect(stdout).toContain("Enabling Paseo plugin runtime (pluginsEnabled=true)");
       expect(stdout).toContain(`Decoded archive: ${archiveBytes.byteLength} bytes`);
       expect(stdout).toContain("FAKE_PASEO_OK plugin install");
       const calls = readFileSync(logFile, "utf8");
+      expect(calls).not.toContain("plugin rm");
+      expect(calls).toContain("daemon config get pluginsEnabled");
+      expect(calls).toContain("daemon config set pluginsEnabled true");
+      expect(calls).toContain("reload");
       expect(calls).toContain(`plugin install ${join(tmpHome, ".paseo", "portal-pkg", "paseo-portal")}`);
+      expect(calls).toContain("plugin ls paseo-portal --json");
       expect(
         existsSync(join(tmpHome, ".paseo", "portal-pkg", "paseo-portal", "index.server.ts")),
       ).toBe(true);
