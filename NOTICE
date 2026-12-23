@@ -1,0 +1,25 @@
+Paseo Portal
+Copyright 2026 zwpride
+
+This project is an independent clean-room implementation licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+Dependencies used at runtime / development:
+- @getpaseo/relay (Apache-2.0) — https://github.com/getpaseo/paseo
+- @getpaseo/plugin (Apache-2.0) — https://github.com/getpaseo/paseo
+- @getpaseo/client (Apache-2.0) — https://github.com/getpaseo/paseo
+- ws (MIT)
+- zod (MIT)
+
+Architectural acknowledgements (no source code copied):
+- lyhu/paseo-plugin-tunnel (AGPL-3.0-only): demonstrated running an independent
+  end-to-end encrypted relay-backed HTTP ingress/egress tunnel from Paseo plugins.
+  Paseo Portal does not reuse or derive code from paseo-plugin-tunnel; it uses a
+  new multiplexed binary framing protocol with Noise NK (minimumMode: "protected"),
+  rt-<52> preimage route authentication, bidirectional WebSocket bridging, local
+  origin/cookie security, and VS Code-style port forwarding UX.
+- alessandrocornacchia/paseo-port-forward: informed the laptop-daemon global
+  screen UX pattern for Paseo port forwarding (over SSH in that project; over
+  Paseo Relay here).
+- kevguy/paseo-screen: demonstrated binary/RPC streaming UX across Paseo clients.
+- zedobaia/ports: informed workspace-scoped port preview discovery patterns.

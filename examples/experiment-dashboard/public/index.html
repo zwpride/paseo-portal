@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Paseo Portal — 实验对比面板</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <img src="./logo.png" alt="Portal Demo" class="logo" />
+        <div>
+          <h1>实验对比面板</h1>
+          <p class="subtitle">本机 Canvas 渲染 · 10,000 点缩放与筛选 · 实时 SSE &amp; WebSocket</p>
+        </div>
+      </div>
+      <div class="status-group">
+        <span id="host-badge" class="badge">主机: -</span>
+        <span id="net-badge" class="badge badge-ok">在线</span>
+        <span id="sse-badge" class="badge">SSE: 0</span>
+        <span id="ws-badge" class="badge">WS: 未连接</span>
+      </div>
+    </header>
+
+    <div id="offline-banner" class="banner hidden">
+      当前无法从远端读取新数据（可能处于离线或中继重连中）。已加载的曲线与表格仍可继续在本地缩放和筛选。
+    </div>
+
+    <main class="grid">
+      <section class="card controls">
+        <label>
+          选择实验
+          <select id="exp-select"></select>
+        </label>
+        <button id="btn-refresh" type="button">刷新数据</button>
+        <button id="btn-reset-zoom" type="button">重置缩放</button>
+        <button id="btn-ws-text" type="button">发送 WS 文本</button>
+        <button id="btn-ws-bin" type="button">发送 WS 二进制</button>
+        <span id="perf-readout" class="muted">渲染耗时: -</span>
+      </section>
+
+      <section class="card chart-card">
+        <div class="card-head">
+          <h2>Loss / Val Loss 曲线（滚轮缩放，拖拽平移）</h2>
+          <span id="window-readout" class="muted">步骤: 1 - 10000</span>
+        </div>
+        <canvas id="loss-chart" width="1100" height="320"></canvas>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>实验日志表（本地筛选，无网络请求）</h2>
+          <div class="filter-row">
+            <input id="filter-step" type="text" placeholder="按步数前缀/范围筛选，如 500" />
+            <label class="inline">
+              <input id="filter-anomaly" type="checkbox" /> 仅看异常尖峰
+            </label>
+            <span id="table-count" class="muted">0 行</span>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Step</th>
+                <th>Train Loss</th>
+                <th>Val Loss</th>
+                <th>LR</th>
+                <th>Tokens/s</th>
+                <th>Grad Norm</th>
+                <th>GPU MB</th>
+                <th>状态</th>
+              </tr>
+            </thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>实时通道日志（SSE &amp; WebSocket）</h2>
+        <pre id="event-log" class="log-box"></pre>
+      </section>
+    </main>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

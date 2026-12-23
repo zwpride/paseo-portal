@@ -1,0 +1,103 @@
+{
+  "nav": {
+    "title": "Portal",
+    "command": "打开 Portal 端口转发"
+  },
+  "settings": {
+    "title": "Portal",
+    "relaySection": "中继传输",
+    "relayEndpoint": "Relay 中继地址",
+    "relayEndpointHint": "端到端加密 Paseo Relay 的 host:port（默认 relay.paseo.sh:443）。",
+    "relayTls": "启用 TLS（wss://）",
+    "securitySection": "本机安全",
+    "requireAuth": "启用本机会话校验",
+    "requireAuthHint": "通过 Host、Origin 与 HttpOnly 会话 Cookie 保护本地回环端口。",
+    "autoOpen": "创建后自动打开浏览器",
+    "autoOpenHint": "创建或复用转发后自动打开默认浏览器。",
+    "save": "保存设置",
+    "saved": "设置已保存"
+  },
+  "tabs": {
+    "forwards": "端口转发",
+    "sharing": "主机共享与配对"
+  },
+  "quick": {
+    "title": "转发远端端口",
+    "noHost": "尚未配对远端主机。请先在左上角切换到远端主机生成配对码，再切回本机粘贴配对一次。",
+    "hostLabel": "远端主机",
+    "portLabel": "远端端口",
+    "pathLabel": "路径",
+    "nameLabel": "名称（可选）",
+    "openButton": "打开",
+    "opening": "打开中...",
+    "addHostButton": "配对主机"
+  },
+  "forwards": {
+    "title": "当前与已保存转发",
+    "empty": "暂无转发记录。在上方选择已配对主机与端口即可在本地浏览器打开。",
+    "open": "打开",
+    "openInApp": "内置浏览器",
+    "copy": "复制地址",
+    "copied": "已复制本地地址",
+    "reconnect": "重连",
+    "stop": "停止",
+    "remove": "删除",
+    "statusActive": "已连接",
+    "statusStarting": "启动中",
+    "statusReconnecting": "重连中",
+    "statusStopped": "已停止",
+    "statusError": "异常"
+  },
+  "discovered": {
+    "title": "已授权远端服务与 Agent 预览",
+    "empty": "远端暂未发现已授权服务。",
+    "forwardOpen": "转发并打开",
+    "pendingTag": "待确认"
+  },
+  "sharing": {
+    "title": "通过 Relay 共享本机服务",
+    "enable": "启用本机 Relay 共享",
+    "enableHint": "仅允许已配对设备通过 Paseo Relay 访问明确授权的 127.0.0.1 端口。",
+    "status": "中继状态",
+    "routeId": "路由 ID",
+    "createPairing": "生成配对码",
+    "pairLabelPlaceholder": "设备名称（如 MacBook Pro）",
+    "pairPortsPlaceholder": "同时授权端口（如 8000, 3000）",
+    "pairingModalTitle": "一次性配对码",
+    "pairingModalHint": "请在主机切换器中切回 Mac 并粘贴此配对码一次。请勿公开分享。",
+    "copyCode": "复制配对码",
+    "codeCopied": "已复制配对码",
+    "pasteTitle": "配对远端主机",
+    "pastePlaceholder": "粘贴 paseo-portal://pair#... 配对码",
+    "pairAction": "确认配对",
+    "pairedHostsTitle": "已配对的远端主机",
+    "pairedClientsTitle": "已配对的客户端设备",
+    "revoke": "撤销",
+    "authorizedTitle": "已授权的回环端口",
+    "authorizePort": "授权端口",
+    "portPlaceholder": "端口",
+    "pathPlaceholder": "路径 (/)",
+    "serviceNamePlaceholder": "服务名称",
+    "pendingTitle": "待确认的 Agent 预览登记",
+    "approve": "确认授权",
+    "reject": "拒绝",
+    "staticTitle": "静态 HTML 目录受限预览",
+    "staticDirPlaceholder": "/绝对路径/到/report目录",
+    "startStatic": "启动预览",
+    "stopStatic": "停止",
+    "rotateIdentity": "轮换密钥并撤销全部配对"
+  },
+  "faults": {
+    "HOST_UNPAIRED": "主机尚未配对。",
+    "AUTH_INVALID": "配对凭据无效。",
+    "AUTH_REVOKED": "远端主机已撤销此配对。",
+    "PORT_NOT_AUTHORIZED": "远端未显式授权该端口。",
+    "RELAY_UNREACHABLE": "无法连接 Paseo Relay 中继。",
+    "REMOTE_OFFLINE": "远端主机插件不在线。",
+    "REMOTE_SERVICE_UNAVAILABLE": "远端回环端口未启动服务。",
+    "CONNECTION_INTERRUPTED": "传输连接已中断。",
+    "PROTOCOL_UNSUPPORTED": "协议不支持（仅支持 HTTP、SSE 与 WebSocket）。",
+    "LOCAL_ORIGIN_REJECTED": "本机安全校验已拒绝该请求。",
+    "INVALID_STATIC_ROOT": "静态目录不合法或属于受保护路径。"
+  }
+}

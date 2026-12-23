@@ -1,0 +1,19 @@
+{
+  "id": "paseo-portal",
+  "name": "Portal",
+  "description": "VS Code-style local port forwarding for remote web apps, dashboards, SSE, and WebSockets over end-to-end encrypted Paseo Relay.",
+  "icon": "assets/icon.png",
+  "media": [],
+  "translations": {
+    "zh-CN": {
+      "name": "Portal 端口转发",
+      "description": "仅通过端到端加密的 Paseo Relay 将远端回环 Web 服务、SSE 与 WebSocket 转发至本机浏览器，无需 SSH 或开放公网端口。"
+    }
+  },
+  "requirements": {
+    "paseo": ">=0.22.0"
+  },
+  "build": [
+    ["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"]
+  ]
+}

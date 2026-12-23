@@ -1,0 +1,63 @@
+{
+  "name": "paseo-portal",
+  "version": "0.1.0",
+  "description": "VS Code-style local port forwarding for Paseo over end-to-end encrypted Paseo Relay (HTTP, SSE, WebSocket).",
+  "license": "Apache-2.0",
+  "author": "zwpride <zwpride@gmail.com>",
+  "homepage": "https://github.com/zwpride/paseo-portal#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zwpride/paseo-portal.git"
+  },
+  "bugs": {
+    "url": "https://github.com/zwpride/paseo-portal/issues"
+  },
+  "keywords": [
+    "paseo",
+    "paseo-plugin",
+    "portal",
+    "port-forward",
+    "relay",
+    "e2e-encryption",
+    "websocket",
+    "sse"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "check:bundles": "tsx scripts/check-bundles.ts",
+    "test": "vitest run --maxWorkers=1",
+    "test:file": "vitest run --maxWorkers=1",
+    "generate:icon": "node scripts/generate-icon.mjs",
+    "demo:generate": "tsx examples/experiment-dashboard/generate-data.ts",
+    "demo:start": "tsx examples/experiment-dashboard/server.ts",
+    "verify:real-relay": "tsx scripts/verify-real-relay.ts",
+    "benchmark": "tsx scripts/benchmark.ts",
+    "benchmark:soak": "tsx scripts/soak-test.ts",
+    "verify:compat": "tsx scripts/test-app-compat.ts"
+  },
+  "dependencies": {
+    "@getpaseo/relay": "0.22.3",
+    "ws": "^8.18.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.22.3",
+    "@getpaseo/plugin": "0.22.3",
+    "@tanstack/react-query": "^5.90.21",
+    "@types/node": "^22.0.0",
+    "@types/react": "19.2.14",
+    "@types/ws": "^8.18.1",
+    "esbuild": "^0.25.0",
+    "miniflare": "^4.20260730.0",
+    "react": "19.2.3",
+    "react-native": "0.86.3",
+    "tsx": "^4.20.0",
+    "typescript": "5.9.3",
+    "vite": "^6.2.0",
+    "vitest": "^4.1.12"
+  }
+}

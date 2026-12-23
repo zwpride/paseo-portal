@@ -1,0 +1,60 @@
+{
+  "executedAt": "2026-12-23T09:04:16.230Z",
+  "relayEndpoint": "relay.paseo.sh:443",
+  "results": [
+    {
+      "app": "JupyterLab",
+      "version": "3.3.2",
+      "status": "PASS",
+      "checks": [
+        "GET /lab HTML 200",
+        "GET /api/status 200",
+        "POST /api/kernels created (971a9984)",
+        "WS /api/kernels/<id>/channels executed `1 + 1` -> `2`"
+      ],
+      "limitations": [
+        "First cold bundle load is larger over Relay; token auth query must be kept on initial open URL or entered once."
+      ]
+    },
+    {
+      "app": "Vite",
+      "version": "vite/6.4.6 linux-x64 node-v26.14.0",
+      "status": "PASS",
+      "checks": [
+        "GET / HTML 200",
+        "GET /main.js ESM 200",
+        "WS subprotocol vite-hmr negotiated",
+        "WS HMR triggered (full-reload)"
+      ],
+      "limitations": [
+        "Works cleanly when forwarded at root origin (`http://127.0.0.1:<port>/`); subpath mounting requires Vite `base` config."
+      ]
+    },
+    {
+      "app": "Streamlit",
+      "version": "Streamlit, version 1.65.0",
+      "status": "PASS",
+      "checks": [
+        "GET /_stcore/health 200",
+        "GET / SPA HTML 200",
+        "WS /_stcore/stream connected"
+      ],
+      "limitations": [
+        "Requires root origin mapping or matching `--server.baseUrlPath`; initial JS bundle is large over Relay."
+      ]
+    },
+    {
+      "app": "TensorBoard",
+      "version": "2.22.0",
+      "status": "PASS",
+      "checks": [
+        "GET / SPA HTML 200",
+        "GET /data/runs 200 ([])",
+        "GET /data/plugin/scalars/tags 200"
+      ],
+      "limitations": [
+        "Tested with empty synthetic logdir; large scalar event files benefit from gzip & local browser cache."
+      ]
+    }
+  ]
+}

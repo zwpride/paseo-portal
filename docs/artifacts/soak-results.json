@@ -1,0 +1,167 @@
+{
+  "executedAt": "2026-12-23T09:22:14.253Z",
+  "relayEndpoint": "relay.paseo.sh:443",
+  "requestedMinutes": 3,
+  "totalSamples": 17,
+  "succeededSamples": 17,
+  "disconnectCount": 0,
+  "rssStartMb": 131.14,
+  "rssEndMb": 117.61,
+  "heapStartMb": 32.54,
+  "heapEndMb": 22.76,
+  "samples": [
+    {
+      "elapsedSec": 1,
+      "rssMb": 131.14,
+      "heapUsedMb": 32.54,
+      "relayStatus": "connected",
+      "requestMs": 399,
+      "ok": true,
+      "daemonStatusMs": 239
+    },
+    {
+      "elapsedSec": 11,
+      "rssMb": 137.51,
+      "heapUsedMb": 21.72,
+      "relayStatus": "connected",
+      "requestMs": 623,
+      "ok": true,
+      "daemonStatusMs": 198
+    },
+    {
+      "elapsedSec": 22,
+      "rssMb": 137.64,
+      "heapUsedMb": 22.41,
+      "relayStatus": "connected",
+      "requestMs": 379,
+      "ok": true,
+      "daemonStatusMs": 214
+    },
+    {
+      "elapsedSec": 33,
+      "rssMb": 114.73,
+      "heapUsedMb": 20.65,
+      "relayStatus": "connected",
+      "requestMs": 380,
+      "ok": true,
+      "daemonStatusMs": 201
+    },
+    {
+      "elapsedSec": 43,
+      "rssMb": 115.68,
+      "heapUsedMb": 20.79,
+      "relayStatus": "connected",
+      "requestMs": 378,
+      "ok": true,
+      "daemonStatusMs": 211
+    },
+    {
+      "elapsedSec": 54,
+      "rssMb": 116.1,
+      "heapUsedMb": 20.79,
+      "relayStatus": "connected",
+      "requestMs": 379,
+      "ok": true,
+      "daemonStatusMs": 259
+    },
+    {
+      "elapsedSec": 65,
+      "rssMb": 116.3,
+      "heapUsedMb": 21.42,
+      "relayStatus": "connected",
+      "requestMs": 381,
+      "ok": true,
+      "daemonStatusMs": 255
+    },
+    {
+      "elapsedSec": 75,
+      "rssMb": 115.83,
+      "heapUsedMb": 21.31,
+      "relayStatus": "connected",
+      "requestMs": 618,
+      "ok": true,
+      "daemonStatusMs": 214
+    },
+    {
+      "elapsedSec": 86,
+      "rssMb": 116.37,
+      "heapUsedMb": 21.98,
+      "relayStatus": "connected",
+      "requestMs": 381,
+      "ok": true,
+      "daemonStatusMs": 222
+    },
+    {
+      "elapsedSec": 97,
+      "rssMb": 116.68,
+      "heapUsedMb": 21.65,
+      "relayStatus": "connected",
+      "requestMs": 618,
+      "ok": true,
+      "daemonStatusMs": 215
+    },
+    {
+      "elapsedSec": 108,
+      "rssMb": 116.46,
+      "heapUsedMb": 22.18,
+      "relayStatus": "connected",
+      "requestMs": 608,
+      "ok": true,
+      "daemonStatusMs": 201
+    },
+    {
+      "elapsedSec": 118,
+      "rssMb": 117.09,
+      "heapUsedMb": 22.07,
+      "relayStatus": "connected",
+      "requestMs": 377,
+      "ok": true,
+      "daemonStatusMs": 213
+    },
+    {
+      "elapsedSec": 129,
+      "rssMb": 117.54,
+      "heapUsedMb": 22.02,
+      "relayStatus": "connected",
+      "requestMs": 376,
+      "ok": true,
+      "daemonStatusMs": 259
+    },
+    {
+      "elapsedSec": 139,
+      "rssMb": 117.54,
+      "heapUsedMb": 22.44,
+      "relayStatus": "connected",
+      "requestMs": 375,
+      "ok": true,
+      "daemonStatusMs": 203
+    },
+    {
+      "elapsedSec": 150,
+      "rssMb": 117.23,
+      "heapUsedMb": 22.35,
+      "relayStatus": "connected",
+      "requestMs": 376,
+      "ok": true,
+      "daemonStatusMs": 216
+    },
+    {
+      "elapsedSec": 161,
+      "rssMb": 117.53,
+      "heapUsedMb": 22.35,
+      "relayStatus": "connected",
+      "requestMs": 381,
+      "ok": true,
+      "daemonStatusMs": 215
+    },
+    {
+      "elapsedSec": 171,
+      "rssMb": 117.61,
+      "heapUsedMb": 22.76,
+      "relayStatus": "connected",
+      "requestMs": 377,
+      "ok": true,
+      "daemonStatusMs": 218
+    }
+  ]
+}

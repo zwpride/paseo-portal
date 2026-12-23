@@ -1,0 +1,227 @@
+import { z } from "zod";
+import { PortalFaultSchema } from "./errors.js";
+
+export const LoopbackHostSchema = z.enum(["127.0.0.1", "::1"]);
+export type LoopbackHost = z.infer<typeof LoopbackHostSchema>;
+
+export const PortSchema = z.number().int().min(1).max(65535);
+export const OptionalLocalPortSchema = z.number().int().min(0).max(65535);
+
+export const OriginPathSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine(
+    (value) =>
+      value.startsWith("/") &&
+      !value.startsWith("//") &&
+      !value.includes("\r") &&
+      !value.includes("\n") &&
+      !value.includes("\0"),
+    { message: "Path must be a valid origin-form path starting with a single '/'" },
+  );
+
+export function normalizeOriginPath(raw?: string | null): string {
+  if (!raw || raw.trim().length === 0) return "/";
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("//")) return "/";
+  const withSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  if (withSlash.includes("\r") || withSlash.includes("\n") || withSlash.includes("\0")) {
+    return "/";
+  }
+  return withSlash;
+}
+
+export const SuggestedServiceSchema = z.object({
+  port: PortSchema,
+  defaultPath: OriginPathSchema.default("/"),
+  label: z.string().min(1).max(120),
+});
+export type SuggestedService = z.infer<typeof SuggestedServiceSchema>;
+
+export const HostPairingOfferSchema = z.object({
+  v: z.literal(1),
+  relayEndpoint: z.string().min(1).max(255),
+  relayUseTls: z.boolean(),
+  routeId: z.string().regex(/^rt-[a-z2-7]{52}$/),
+  publicKeyB64: z.string().min(1).max(256),
+  hostId: z.string().min(1).max(128),
+  hostLabel: z.string().min(1).max(120),
+  pairingId: z.string().min(1).max(128),
+  pairingToken: z.string().min(20).max(256),
+  suggestedServices: z.array(SuggestedServiceSchema).max(64).optional(),
+});
+export type HostPairingOffer = z.infer<typeof HostPairingOfferSchema>;
+
+export const AuthorizedServiceSourceSchema = z.enum(["manual", "agent", "static-preview"]);
+export type AuthorizedServiceSource = z.infer<typeof AuthorizedServiceSourceSchema>;
+
+export const AuthorizedServiceSchema = z.object({
+  id: z.string().min(1),
+  port: PortSchema,
+  targetHost: LoopbackHostSchema.default("127.0.0.1"),
+  label: z.string().min(1).max(120),
+  defaultPath: OriginPathSchema.default("/"),
+  enabled: z.boolean(),
+  source: AuthorizedServiceSourceSchema,
+  workspaceId: z.string().min(1).optional(),
+  staticRoot: z.string().min(1).optional(),
+  createdAt: z.string().min(1),
+});
+export type AuthorizedService = z.infer<typeof AuthorizedServiceSchema>;
+
+export const RemoteServiceSummarySchema = z.object({
+  port: PortSchema,
+  label: z.string().min(1).max(120),
+  defaultPath: OriginPathSchema,
+  source: AuthorizedServiceSourceSchema,
+  workspaceId: z.string().min(1).optional(),
+});
+export type RemoteServiceSummary = z.infer<typeof RemoteServiceSummarySchema>;
+
+export const AgentPreviewCandidateSchema = z.object({
+  id: z.string().min(1),
+  workspaceId: z.string().min(1),
+  workspaceCwd: z.string().min(1),
+  agentId: z.string().min(1),
+  port: PortSchema,
+  path: OriginPathSchema,
+  title: z.string().min(1).max(120),
+  description: z.string().max(400).optional(),
+  createdAt: z.string().min(1),
+  status: z.enum(["pending", "approved", "rejected"]),
+});
+export type AgentPreviewCandidate = z.infer<typeof AgentPreviewCandidateSchema>;
+
+export const WorkspacePreviewMetadataSchema = z.object({
+  id: z.string().min(1),
+  port: PortSchema,
+  path: OriginPathSchema,
+  title: z.string().min(1).max(120),
+  description: z.string().max(400).optional(),
+  status: z.enum(["pending", "approved", "rejected"]),
+  hostId: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+export type WorkspacePreviewMetadata = z.infer<typeof WorkspacePreviewMetadataSchema>;
+
+export const PORTAL_WORKSPACE_METADATA_KEY = "portal/previews";
+
+export const PairedHostStatusSchema = z.enum([
+  "disconnected",
+  "connecting",
+  "connected",
+  "reconnecting",
+  "auth_failed",
+]);
+export type PairedHostStatus = z.infer<typeof PairedHostStatusSchema>;
+
+export const PairedRemoteHostSchema = z.object({
+  id: z.string().min(1),
+  hostId: z.string().min(1),
+  label: z.string().min(1),
+  relayEndpoint: z.string().min(1),
+  relayUseTls: z.boolean(),
+  routeIdPreview: z.string().min(1),
+  status: PairedHostStatusSchema,
+  fault: PortalFaultSchema.nullable(),
+  reconnectAttempt: z.number().int().min(0),
+  remoteServices: z.array(RemoteServiceSummarySchema),
+  lastConnectedAt: z.string().nullable(),
+});
+export type PairedRemoteHost = z.infer<typeof PairedRemoteHostSchema>;
+
+export const ForwardStatusSchema = z.enum([
+  "stopped",
+  "starting",
+  "active",
+  "reconnecting",
+  "error",
+]);
+export type ForwardStatus = z.infer<typeof ForwardStatusSchema>;
+
+export const ForwardEntryStateSchema = z.object({
+  id: z.string().min(1),
+  hostRefId: z.string().min(1),
+  hostLabel: z.string().min(1),
+  name: z.string().min(1),
+  remotePort: PortSchema,
+  defaultPath: OriginPathSchema,
+  preferredLocalPort: OptionalLocalPortSchema,
+  actualLocalPort: PortSchema.nullable(),
+  localOrigin: z.string().nullable(),
+  openUrl: z.string().nullable(),
+  copyUrl: z.string().nullable(),
+  enabled: z.boolean(),
+  status: ForwardStatusSchema,
+  fault: PortalFaultSchema.nullable(),
+  activeStreams: z.number().int().min(0),
+  activeWebSockets: z.number().int().min(0),
+  bytesIn: z.number().int().min(0),
+  bytesOut: z.number().int().min(0),
+});
+export type ForwardEntryState = z.infer<typeof ForwardEntryStateSchema>;
+
+export const ActivePairingSummarySchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  createdAt: z.string().min(1),
+  lastSeenAt: z.string().nullable(),
+  activeSessions: z.number().int().min(0),
+});
+export type ActivePairingSummary = z.infer<typeof ActivePairingSummarySchema>;
+
+export const StaticPreviewSummarySchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  rootDir: z.string().min(1),
+  port: PortSchema,
+  workspaceId: z.string().optional(),
+  createdAt: z.string().min(1),
+});
+export type StaticPreviewSummary = z.infer<typeof StaticPreviewSummarySchema>;
+
+export const RemoteRelayStatusSchema = z.enum([
+  "disabled",
+  "connecting",
+  "ready",
+  "reconnecting",
+  "error",
+]);
+export type RemoteRelayStatus = z.infer<typeof RemoteRelayStatusSchema>;
+
+export const PortalHostSettingsSchema = z.object({
+  relayEndpoint: z.string().min(1),
+  relayUseTls: z.boolean(),
+  requireLocalAuth: z.boolean(),
+  defaultAutoOpen: z.boolean(),
+});
+export type PortalHostSettings = z.infer<typeof PortalHostSettingsSchema>;
+
+export const PortalFullStateSchema = z.object({
+  version: z.string().min(1),
+  hostLabel: z.string().min(1),
+  hostId: z.string().min(1),
+  settings: PortalHostSettingsSchema,
+  forwards: z.array(ForwardEntryStateSchema),
+  pairedHosts: z.array(PairedRemoteHostSchema),
+  sharing: z.object({
+    relayEnabled: z.boolean(),
+    relayStatus: RemoteRelayStatusSchema,
+    relayFault: PortalFaultSchema.nullable(),
+    routeIdPreview: z.string().nullable(),
+    authorizedServices: z.array(AuthorizedServiceSchema),
+    pendingAgentPreviews: z.array(AgentPreviewCandidateSchema),
+    staticPreviews: z.array(StaticPreviewSummarySchema),
+    activePairings: z.array(ActivePairingSummarySchema),
+    activeDataSessions: z.number().int().min(0),
+    activeUpstreamStreams: z.number().int().min(0),
+    activeUpstreamWebSockets: z.number().int().min(0),
+  }),
+});
+export type PortalFullState = z.infer<typeof PortalFullStateSchema>;
+
+export function previewRouteId(routeId: string): string {
+  if (routeId.length <= 16) return routeId;
+  return `${routeId.slice(0, 10)}...${routeId.slice(-6)}`;
+}
