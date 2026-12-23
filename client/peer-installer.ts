@@ -170,6 +170,26 @@ export async function probePeerHostPaths(
   return paths;
 }
 
+const BASE64_ALPHABET =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+export function encodeUtf8Base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const hasB1 = i + 1 < bytes.length;
+    const hasB2 = i + 2 < bytes.length;
+    const b1 = hasB1 ? bytes[i + 1] : 0;
+    const b2 = hasB2 ? bytes[i + 2] : 0;
+    out += BASE64_ALPHABET[b0 >> 2];
+    out += BASE64_ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)];
+    out += hasB1 ? BASE64_ALPHABET[((b1 & 0x0f) << 2) | (b2 >> 6)] : "=";
+    out += hasB2 ? BASE64_ALPHABET[b2 & 0x3f] : "=";
+  }
+  return out;
+}
+
 export function chunkBase64Args(b64: string, chunkSize = 16_384): string[] {
   const clean = b64.replace(/\s+/g, "");
   if (!clean) return [];
@@ -434,7 +454,7 @@ while IFS= read -r raw_line; do
 done
 `.trim();
 
-  const encodedPython = Buffer.from(PYTHON_OWNER_SOCKET_INSTALLER, "utf8").toString("base64");
+  const encodedPython = encodeUtf8Base64(PYTHON_OWNER_SOCKET_INSTALLER);
 
   return `
 set -e
@@ -719,6 +739,7 @@ export async function installPortalToPeerHost(input: {
     }
 
     const argChunks = chunkBase64Args(bundle.tarGzBase64, 16_384);
+    const argvScript = buildPosixInstallScript("argv");
     let transferMode: "argv" | "stdin" = "argv";
 
     input.onStage?.("transferring");
@@ -729,7 +750,7 @@ export async function installPortalToPeerHost(input: {
         command: "/bin/sh",
         args: [
           "-c",
-          buildPosixInstallScript("argv"),
+          argvScript,
           "portal-setup",
           String(bundle.byteLength),
           ...argChunks,
@@ -740,11 +761,12 @@ export async function installPortalToPeerHost(input: {
       emitSyntheticLog(
         `[PORTAL_LOG] argv transport rejected (${createErr instanceof Error ? createErr.message : String(createErr)}); falling back to ACKed stdin transfer...`,
       );
+      const stdinScript = buildPosixInstallScript("stdin");
       term = await client.terminals.create({
         workspaceId,
         name: "Paseo Portal Setup",
         command: "/bin/sh",
-        args: ["-c", buildPosixInstallScript("stdin"), "portal-setup", String(bundle.byteLength)],
+        args: ["-c", stdinScript, "portal-setup", String(bundle.byteLength)],
       });
     }
 

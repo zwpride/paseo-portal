@@ -82,6 +82,19 @@ async function main() {
     plugins: [createBoundaryGuard("server", SERVER_FORBIDDEN)],
   });
 
+  const clientCode = clientResult.outputFiles[0].text;
+  const forbiddenGlobals = [
+    { name: "Buffer.", pattern: /\bBuffer\./ },
+    { name: "process.env", pattern: /\bprocess\.env\b/ },
+  ];
+  for (const check of forbiddenGlobals) {
+    if (check.pattern.test(clientCode)) {
+      throw new Error(
+        `[client] forbidden Node-only global "${check.name}" found in client bundle output`,
+      );
+    }
+  }
+
   console.log(
     `Bundle check passed: client=${clientResult.outputFiles[0].contents.byteLength}B, server=${serverResult.outputFiles[0].contents.byteLength}B`,
   );

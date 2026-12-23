@@ -23,6 +23,7 @@ import {
   chunkBase64Lines,
   classifyLocalClientCandidates,
   detectClientPlatform,
+  encodeUtf8Base64,
   installPortalToPeerHost,
 } from "../client/peer-installer.js";
 import { buildSelfInstallBundle } from "../scripts/build-self-bundle.js";
@@ -559,5 +560,64 @@ describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
     expect((caught as PeerInstallError).message).toBe("mock failure detail");
     expect((caught as PeerInstallError).logs.join("\n")).toContain("Darwin arm64");
     expect((caught as PeerInstallError).logs.join("\n")).toContain("mock failure detail");
+  });
+
+  it("encodeUtf8Base64 matches Buffer and peer installer runs without globalThis.Buffer (browser WebView)", async () => {
+    const samples = [
+      "",
+      "a",
+      "ab",
+      "abc",
+      "hello world\nline2",
+      "你好，Paseo Portal 🚀 — éàü",
+    ];
+    for (const s of samples) {
+      expect(encodeUtf8Base64(s)).toBe(Buffer.from(s, "utf8").toString("base64"));
+    }
+
+    const sampleBundle = {
+      version: "0.4.0",
+      tarGzBase64: encodeUtf8Base64("browser-safe-tar-gz"),
+      byteLength: 19,
+    };
+    const savedBuffer = (globalThis as { Buffer?: unknown }).Buffer;
+    delete (globalThis as { Buffer?: unknown }).Buffer;
+    try {
+      const argvScript = buildPosixInstallScript("argv");
+      const stdinScript = buildPosixInstallScript("stdin");
+      expect(argvScript).toContain("__PORTAL_INSTALL_OK__");
+      expect(stdinScript).toContain("__PORTAL_READY__");
+
+      const mockClient = {
+        workspaces: {
+          list: async () => ({ entries: [{ id: "ws_browser", archivingAt: null }] }),
+          open: async () => ({ id: "ws_tmp" }),
+          archive: async () => undefined,
+        },
+        projects: { list: async () => ({ projects: [] }) },
+        terminals: {
+          create: async () => ({
+            write: () => 0,
+            capture: async () => ({
+              lines: ["__PORTAL_INSTALL_OK__"],
+              totalLines: 1,
+            }),
+            kill: async () => undefined,
+          }),
+        },
+      };
+      const seenLogs: string[] = [];
+      const result = await installPortalToPeerHost({
+        targetServerId: "srv_mac_webview",
+        fetchBundle: async () => sampleBundle,
+        onLog: (lines) => seenLogs.push(...lines),
+        getClient: () => mockClient as never,
+        pollIntervalMs: 1,
+      });
+      expect(seenLogs.some((l) => l.includes("Bundle ready"))).toBe(true);
+      expect(result.logs.some((l) => l.includes("__PORTAL_INSTALL_OK__"))).toBe(true);
+    } finally {
+      (globalThis as { Buffer?: unknown }).Buffer = savedBuffer;
+    }
   });
 });
