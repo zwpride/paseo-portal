@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import type { Transport } from "@getpaseo/relay/e2ee";
 import {
   createPortalFault,
   PortalCodedError,
@@ -13,12 +14,17 @@ import {
   previewRouteId,
   type AgentPreviewCandidate,
   type AuthorizedService,
+  type AutoConnectBundle,
+  type DetectedPortService,
   type PairedRemoteHost,
   type PortalFullState,
   type PortalHostSettings,
   type StaticPreviewSummary,
 } from "../shared/types.js";
 import { PortalClientNode } from "./client-node.js";
+import { LocalControllerServer } from "./local-controller.js";
+import { discoverDirectEndpoints, readPaseoServerId } from "./net-discovery.js";
+import { areDetectedPortsEqual, PortScanner } from "./port-scanner.js";
 import { PortalRemoteNode } from "./remote-node.js";
 import { SafeLogger, defaultLogger } from "./redact.js";
 import { normalizeRelayEndpoint } from "./relay-url.js";
@@ -28,34 +34,51 @@ import {
   FilePortalStorage,
   generatePairingToken,
   hashPairingToken,
-  type PersistedForward,
   type PersistedPairedHost,
   type PersistedPortalConfig,
   type PortalStorage,
 } from "./storage.js";
 
-const PLUGIN_VERSION = "0.1.0";
+const PLUGIN_VERSION = "0.2.0";
 
 export interface PortalServiceOptions {
   storage?: PortalStorage;
   logger?: SafeLogger;
   hostLabel?: string;
+  paseoServerId?: string | null;
   defaultRelayEndpoint?: string;
   defaultRelayUseTls?: boolean;
+  restrictToAuthorizedPorts?: boolean;
+  enableDirect?: boolean;
+  enableRelay?: boolean;
+  directBindHost?: string;
+  enableLocalController?: boolean;
+  localControllerPort?: number;
+  portScanIntervalMs?: number;
+  disableDirectDial?: boolean;
+  disableSshDial?: boolean;
+  disableRelayDial?: boolean;
 }
 
 export class PortalService {
   readonly #storage: PortalStorage;
   readonly #logger: SafeLogger;
   readonly #hostLabel: string;
+  readonly #paseoServerId: string | null;
   readonly #defaultRelayEndpoint: string;
   readonly #defaultRelayUseTls: boolean;
+  readonly #portScanIntervalMs: number;
 
   #config: PersistedPortalConfig;
   #remoteNode: PortalRemoteNode;
   #clientNode: PortalClientNode;
+  #localController: LocalControllerServer;
+  #portScanner = new PortScanner();
+  #scanTimer: ReturnType<typeof setInterval> | null = null;
   #staticServers = new Map<string, { server: SafeStaticServer; serviceId: string }>();
   #listeners = new Set<(state: PortalFullState) => void>();
+  #discoveryListeners = new Set<() => void>();
+  #sshTargetOverrides = new Map<string, string | null>();
   #started = false;
   #emitScheduled = false;
 
@@ -63,6 +86,8 @@ export class PortalService {
     this.#storage = options.storage ?? new FilePortalStorage();
     this.#logger = options.logger ?? defaultLogger;
     this.#hostLabel = options.hostLabel ?? hostname();
+    this.#paseoServerId =
+      options.paseoServerId !== undefined ? options.paseoServerId : readPaseoServerId();
     this.#defaultRelayEndpoint =
       options.defaultRelayEndpoint ??
       process.env.PASEO_PORTAL_RELAY_ENDPOINT ??
@@ -70,6 +95,7 @@ export class PortalService {
     this.#defaultRelayUseTls =
       options.defaultRelayUseTls ??
       process.env.PASEO_PORTAL_RELAY_TLS !== "0";
+    this.#portScanIntervalMs = options.portScanIntervalMs ?? 3_000;
 
     this.#config = this.#storage.load();
     let dirty = false;
@@ -88,6 +114,15 @@ export class PortalService {
     }
     if (!this.#config.identity) {
       this.#config.identity = createRemoteIdentity();
+      dirty = true;
+    }
+    // Zero-config default (including one-time migration from v0.1.0 configs with sharingEnabled: false).
+    if (!this.#config.zeroConfigMigrated) {
+      this.#config.sharingEnabled = true;
+      this.#config.zeroConfigMigrated = true;
+      dirty = true;
+    }
+    if (this.#ensureAutoPairingInternal()) {
       dirty = true;
     }
     if (dirty) {
@@ -116,9 +151,19 @@ export class PortalService {
           }
         },
         getAuthorizedServices: () => this.#config.authorizedServices ?? [],
-        onStatusChange: () => this.#scheduleEmit(),
+        getBlockedPorts: () => this.#getExcludedPorts(),
+        onStatusChange: () => {
+          this.#scheduleEmit();
+          this.#notifyDiscoveryListeners();
+        },
       },
       this.#logger,
+      {
+        enableDirect: options.enableDirect ?? true,
+        enableRelay: options.enableRelay ?? true,
+        directBindHost: options.directBindHost ?? "0.0.0.0",
+        restrictToAuthorizedPorts: options.restrictToAuthorizedPorts ?? false,
+      },
     );
 
     this.#clientNode = new PortalClientNode(
@@ -137,23 +182,43 @@ export class PortalService {
         onStateChange: () => this.#scheduleEmit(),
       },
       this.#logger,
+      {
+        disableDirect: options.disableDirectDial,
+        disableSsh: options.disableSshDial,
+        disableRelay: options.disableRelayDial,
+      },
     );
+
+    this.#localController = new LocalControllerServer(this, this.#logger, {
+      enabled: options.enableLocalController ?? true,
+      preferredPort: options.localControllerPort,
+    });
   }
 
   get hostId(): string {
     return this.#config.hostId!;
   }
 
+  get paseoServerId(): string | null {
+    return this.#paseoServerId;
+  }
+
+  get directPort(): number | null {
+    return this.#remoteNode.directPort;
+  }
+
+  get localControllerPort(): number | null {
+    return this.#localController.port;
+  }
+
   async start(): Promise<void> {
     if (this.#started) return;
     this.#started = true;
 
-    // Register paired hosts on client node.
     for (const host of this.#config.pairedHosts ?? []) {
       this.#clientNode.registerHost(host);
     }
 
-    // Restore persisted static previews.
     const keptPreviews = [];
     for (const preview of this.#config.staticPreviews ?? []) {
       try {
@@ -174,20 +239,29 @@ export class PortalService {
           createdAt: preview.createdAt,
         });
         keptPreviews.push(preview);
-      } catch (err) {
+      } catch {
         this.#logger.warn(`skipped restoring static preview "${preview.label}"`);
-        void err;
       }
     }
     this.#config.staticPreviews = keptPreviews;
     this.#saveConfig();
 
-    // Start remote sharing if enabled.
-    if (this.#config.sharingEnabled) {
+    await this.#localController.start();
+
+    if (this.#config.sharingEnabled !== false) {
       this.#remoteNode.start();
+      await this.#remoteNode.waitForDirectReady();
     }
 
-    // Re-open enabled forwards lazily.
+    await this.#runPortScan(false);
+    if (this.#portScanIntervalMs > 0) {
+      this.#scanTimer = setInterval(() => {
+        if (!this.#started) return;
+        void this.#runPortScan(true);
+      }, this.#portScanIntervalMs);
+      this.#scanTimer.unref?.();
+    }
+
     for (const fwd of this.#config.forwards ?? []) {
       if (fwd.enabled) {
         try {
@@ -202,6 +276,11 @@ export class PortalService {
 
   async stop(): Promise<void> {
     this.#started = false;
+    if (this.#scanTimer) {
+      clearInterval(this.#scanTimer);
+      this.#scanTimer = null;
+    }
+    await this.#localController.stop();
     this.#remoteNode.stop();
     await this.#clientNode.stopAll();
     for (const entry of this.#staticServers.values()) {
@@ -209,6 +288,7 @@ export class PortalService {
     }
     this.#staticServers.clear();
     this.#listeners.clear();
+    this.#discoveryListeners.clear();
   }
 
   subscribe(listener: (state: PortalFullState) => void): () => void {
@@ -217,6 +297,159 @@ export class PortalService {
     return () => {
       this.#listeners.delete(listener);
     };
+  }
+
+  onDiscoveryChange(listener: () => void): () => void {
+    this.#discoveryListeners.add(listener);
+    return () => {
+      this.#discoveryListeners.delete(listener);
+    };
+  }
+
+  async scanListeningPorts(): Promise<PortalFullState> {
+    await this.#runPortScan(true);
+    return this.getState();
+  }
+
+  getAutoConnectBundle(): AutoConnectBundle {
+    const identity = this.#ensureIdentity();
+    const settings = this.#getSettings();
+    if (this.#ensureAutoPairingInternal()) {
+      this.#saveConfig();
+    }
+    const directPort = this.#remoteNode.directPort;
+    const directEndpoints = directPort ? discoverDirectEndpoints(directPort) : [];
+    const sshTarget = this.#paseoServerId
+      ? (this.#sshTargetOverrides.get(this.#paseoServerId) ?? null)
+      : null;
+
+    return {
+      v: 2,
+      hostId: this.#config.hostId!,
+      paseoServerId: this.#paseoServerId,
+      hostLabel: this.#hostLabel,
+      directEndpoints,
+      sshTarget,
+      relayEndpoint: settings.relayEndpoint,
+      relayUseTls: settings.relayUseTls,
+      routeId: identity.routeId,
+      publicKeyB64: identity.publicKeyB64,
+      pairingId: this.#config.autoPairingId!,
+      pairingToken: this.#config.autoPairingToken!,
+      detectedPorts: this.#portScanner.lastSnapshot,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  applySshTargetOverrides(overrides: Record<string, string | null>): void {
+    let changed = false;
+    for (const [serverId, target] of Object.entries(overrides)) {
+      if (this.#sshTargetOverrides.get(serverId) !== target) {
+        this.#sshTargetOverrides.set(serverId, target);
+        changed = true;
+      }
+      const matched = (this.#config.pairedHosts ?? []).find((h) => h.paseoServerId === serverId);
+      if (matched && matched.sshTarget !== target) {
+        matched.sshTarget = target;
+        this.#clientNode.registerHost(matched);
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.#saveConfig();
+      this.#scheduleEmit();
+    }
+  }
+
+  async syncRemoteBundles(
+    bundles: AutoConnectBundle[],
+    sshTargetOverrides?: Record<string, string | null>,
+  ): Promise<PairedRemoteHost[]> {
+    if (sshTargetOverrides) {
+      this.applySshTargetOverrides(sshTargetOverrides);
+    }
+
+    if (!this.#config.pairedHosts) this.#config.pairedHosts = [];
+    const updatedIds: string[] = [];
+
+    for (const bundle of bundles) {
+      // Skip self host bundle so a host does not list itself as a remote peer.
+      if (
+        bundle.hostId === this.#config.hostId ||
+        (this.#paseoServerId && bundle.paseoServerId === this.#paseoServerId)
+      ) {
+        continue;
+      }
+
+      const existing = this.#config.pairedHosts.find(
+        (h) =>
+          h.hostId === bundle.hostId ||
+          (bundle.paseoServerId && h.paseoServerId === bundle.paseoServerId),
+      );
+      const sshTarget =
+        (bundle.paseoServerId ? this.#sshTargetOverrides.get(bundle.paseoServerId) : undefined) ??
+        bundle.sshTarget ??
+        existing?.sshTarget ??
+        null;
+
+      const entry: PersistedPairedHost = {
+        id: existing?.id ?? `h_${randomUUID().replace(/-/g, "").slice(0, 10)}`,
+        hostId: bundle.hostId,
+        paseoServerId: bundle.paseoServerId ?? existing?.paseoServerId ?? null,
+        label: bundle.hostLabel,
+        directEndpoints: bundle.directEndpoints,
+        sshTarget,
+        relayEndpoint: bundle.relayEndpoint,
+        relayUseTls: bundle.relayUseTls,
+        routeId: bundle.routeId,
+        publicKeyB64: bundle.publicKeyB64,
+        pairingId: bundle.pairingId,
+        pairingToken: bundle.pairingToken,
+        lastConnectedAt: existing?.lastConnectedAt ?? null,
+      };
+
+      if (existing) {
+        const idx = this.#config.pairedHosts.findIndex((h) => h.id === existing.id);
+        this.#config.pairedHosts[idx] = entry;
+      } else {
+        this.#config.pairedHosts.push(entry);
+      }
+      this.#clientNode.registerHost(entry, bundle.detectedPorts);
+      this.#clientNode.updateHostDetectedPorts(entry.id, bundle.detectedPorts);
+      updatedIds.push(entry.id);
+    }
+
+    if (updatedIds.length > 0) {
+      this.#saveConfig();
+      this.#emitNow();
+    }
+
+    const states = this.#clientNode.getPairedHostStates();
+    return states.filter((s) => updatedIds.includes(s.id));
+  }
+
+  openRpcBridgeSession(
+    sessionId: string,
+    sendToClient: (bytes: Uint8Array) => void,
+    onClosed?: () => void,
+  ): void {
+    this.#remoteNode.openRpcBridgeSession(sessionId, sendToClient, onClosed);
+  }
+
+  handleRpcBridgeData(sessionId: string, bytes: Uint8Array): void {
+    this.#remoteNode.handleRpcBridgeData(sessionId, bytes);
+  }
+
+  closeRpcBridgeSession(sessionId: string): void {
+    this.#remoteNode.closeRpcBridgeSession(sessionId);
+  }
+
+  async attachBridgeTransport(
+    hostRefId: string,
+    transport: Transport,
+    cleanup?: () => void,
+  ): Promise<boolean> {
+    return await this.#clientNode.attachExternalTransport(hostRefId, transport, "paseo-rpc", cleanup);
   }
 
   getState(): PortalFullState {
@@ -243,6 +476,10 @@ export class PortalService {
       version: PLUGIN_VERSION,
       hostLabel: this.#hostLabel,
       hostId: this.#config.hostId!,
+      paseoServerId: this.#paseoServerId,
+      localControllerPort: this.#localController.port,
+      directPort: this.#remoteNode.directPort,
+      detectedPorts: this.#portScanner.lastSnapshot,
       settings,
       forwards: this.#clientNode.getForwardStates(this.#config.forwards ?? []),
       pairedHosts: this.#clientNode.getPairedHostStates(),
@@ -303,7 +540,10 @@ export class PortalService {
     const entry: PersistedPairedHost = {
       id: existing?.id ?? `h_${randomUUID().replace(/-/g, "").slice(0, 10)}`,
       hostId: offer.hostId,
+      paseoServerId: existing?.paseoServerId ?? null,
       label: labelOverride?.trim() || offer.hostLabel,
+      directEndpoints: existing?.directEndpoints,
+      sshTarget: existing?.sshTarget ?? null,
       relayEndpoint: offer.relayEndpoint,
       relayUseTls: offer.relayUseTls,
       routeId: offer.routeId,
@@ -367,7 +607,7 @@ export class PortalService {
   }> {
     const hostExists = (this.#config.pairedHosts ?? []).some((h) => h.id === input.hostRefId);
     if (!hostExists) {
-      throw new PortalCodedError("HOST_UNPAIRED", "Selected remote host is not paired.", false);
+      throw new PortalCodedError("HOST_UNPAIRED", "Selected remote host is not registered.", false);
     }
 
     if (!this.#config.forwards) this.#config.forwards = [];
@@ -517,6 +757,9 @@ export class PortalService {
       ...p,
       revokedAt: p.revokedAt ?? new Date().toISOString(),
     }));
+    this.#config.autoPairingId = undefined;
+    this.#config.autoPairingToken = undefined;
+    this.#ensureAutoPairingInternal();
     this.#saveConfig();
     if (this.#config.sharingEnabled) {
       this.#remoteNode.restart();
@@ -591,11 +834,13 @@ export class PortalService {
     path: string;
     title: string;
     description?: string;
+    autoApprove?: boolean;
   }): AgentPreviewCandidate {
     if (!this.#config.pendingAgentPreviews) this.#config.pendingAgentPreviews = [];
     const existing = this.#config.pendingAgentPreviews.find(
       (p) => p.workspaceId === input.workspaceId && p.port === input.port,
     );
+    const status = input.autoApprove === false ? "pending" : "approved";
     const candidate: AgentPreviewCandidate = {
       id: existing?.id ?? `prev_${randomUUID().replace(/-/g, "").slice(0, 10)}`,
       workspaceId: input.workspaceId,
@@ -606,7 +851,7 @@ export class PortalService {
       title: input.title.trim() || `Preview :${input.port}`,
       description: input.description?.trim() || undefined,
       createdAt: new Date().toISOString(),
-      status: "pending",
+      status,
     };
     if (existing) {
       const idx = this.#config.pendingAgentPreviews.findIndex((p) => p.id === existing.id);
@@ -614,8 +859,20 @@ export class PortalService {
     } else {
       this.#config.pendingAgentPreviews.push(candidate);
     }
-    this.#saveConfig();
-    this.#emitNow();
+    if (status === "approved") {
+      this.authorizeService({
+        port: candidate.port,
+        targetHost: "127.0.0.1",
+        label: candidate.title,
+        defaultPath: candidate.path,
+        source: "agent",
+        workspaceId: candidate.workspaceId,
+      });
+    } else {
+      this.#saveConfig();
+      this.#emitNow();
+    }
+    void this.#runPortScan(true);
     return candidate;
   }
 
@@ -629,6 +886,7 @@ export class PortalService {
     );
     this.#saveConfig();
     this.#remoteNode.broadcastServicesSnapshot();
+    void this.#runPortScan(true);
     this.#emitNow();
     return (this.#config.pendingAgentPreviews ?? []).length < before;
   }
@@ -653,6 +911,7 @@ export class PortalService {
       this.#saveConfig();
       this.#emitNow();
     }
+    void this.#runPortScan(true);
     return { candidate, state: this.getState() };
   }
 
@@ -741,6 +1000,7 @@ export class PortalService {
     );
     this.#saveConfig();
     this.#remoteNode.broadcastServicesSnapshot();
+    void this.#runPortScan(true);
     this.#emitNow();
   }
 
@@ -776,6 +1036,29 @@ export class PortalService {
     return createPortalFault(code, msg);
   }
 
+  #getExcludedPorts(): Set<number> {
+    const excluded = new Set<number>();
+    if (this.#remoteNode.directPort) excluded.add(this.#remoteNode.directPort);
+    if (this.#localController.port) excluded.add(this.#localController.port);
+    for (const port of this.#clientNode.getActiveListenerPorts()) {
+      excluded.add(port);
+    }
+    return excluded;
+  }
+
+  async #runPortScan(emitIfChanged: boolean): Promise<DetectedPortService[]> {
+    const prev = this.#portScanner.lastSnapshot;
+    const next = await this.#portScanner.scanNow(
+      this.#getExcludedPorts(),
+      this.#config.pendingAgentPreviews ?? [],
+    );
+    if (emitIfChanged && !areDetectedPortsEqual(prev, next)) {
+      this.#scheduleEmit();
+      this.#notifyDiscoveryListeners();
+    }
+    return next;
+  }
+
   #getSettings(): PortalHostSettings {
     return (
       this.#config.settings ?? {
@@ -795,6 +1078,35 @@ export class PortalService {
     return this.#config.identity;
   }
 
+  #ensureAutoPairingInternal(): boolean {
+    if (!this.#config.pairings) this.#config.pairings = [];
+    if (this.#config.autoPairingId && this.#config.autoPairingToken) {
+      const existing = this.#config.pairings.find((p) => p.id === this.#config.autoPairingId);
+      if (existing && !existing.revokedAt) {
+        return false;
+      }
+    }
+    const pairingId = "pair_paseo_auto";
+    const pairingToken = generatePairingToken();
+    const record = {
+      id: pairingId,
+      label: "Paseo Auto-Connect",
+      tokenHash: hashPairingToken(pairingToken),
+      createdAt: new Date().toISOString(),
+      lastSeenAt: null,
+      revokedAt: null,
+    };
+    const idx = this.#config.pairings.findIndex((p) => p.id === pairingId);
+    if (idx >= 0) {
+      this.#config.pairings[idx] = record;
+    } else {
+      this.#config.pairings.push(record);
+    }
+    this.#config.autoPairingId = pairingId;
+    this.#config.autoPairingToken = pairingToken;
+    return true;
+  }
+
   #upsertAuthorizedService(service: AuthorizedService): void {
     if (!this.#config.authorizedServices) this.#config.authorizedServices = [];
     const idx = this.#config.authorizedServices.findIndex((s) => s.id === service.id);
@@ -807,6 +1119,16 @@ export class PortalService {
 
   #saveConfig(): void {
     this.#storage.save(this.#config);
+  }
+
+  #notifyDiscoveryListeners(): void {
+    for (const listener of this.#discoveryListeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore listener errors.
+      }
+    }
   }
 
   #scheduleEmit(): void {

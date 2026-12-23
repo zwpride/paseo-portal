@@ -5,36 +5,43 @@
   },
   "settings": {
     "title": "Portal",
-    "relaySection": "Relay Transport",
+    "relaySection": "Relay Transport (Advanced)",
     "relayEndpoint": "Relay endpoint",
-    "relayEndpointHint": "Host:port for the encrypted Paseo Relay (default relay.paseo.sh:443).",
+    "relayEndpointHint": "Automatic fallback relay when Tailscale/LAN direct and SSH are unavailable (default relay.paseo.sh:443).",
     "relayTls": "Use TLS (wss://)",
     "securitySection": "Local Security",
     "requireAuth": "Require local session auth",
     "requireAuthHint": "Protects local loopback ports with Host, Origin, and HttpOnly session checks.",
     "autoOpen": "Open browser automatically",
-    "autoOpenHint": "Launch the default browser after creating or reusing a forward.",
+    "autoOpenHint": "Launch the default browser automatically after opening a forward.",
     "save": "Save settings",
     "saved": "Settings saved"
   },
-  "tabs": {
-    "forwards": "Port Forwards",
-    "sharing": "Host Sharing & Pairing"
+  "banner": {
+    "installMacHint": "Remote services discovered. Install Paseo Portal once on your Mac (zero pairing, zero config) to open them in your local browser.",
+    "copyInstallCmd": "Copy Mac install command",
+    "installCmdCopied": "Copied install command",
+    "recheckLocal": "Recheck"
   },
   "quick": {
-    "title": "Forward a remote port",
-    "noHost": "No remote host paired yet. Switch to Host Sharing on the remote host to generate a pairing code, then paste it here.",
-    "hostLabel": "Remote host",
-    "portLabel": "Remote port",
-    "pathLabel": "Path",
-    "nameLabel": "Name (optional)",
+    "title": "Open a remote service",
+    "portPlaceholder": "Port, e.g. 8000",
+    "pathPlaceholder": "Path, e.g. /report/",
     "openButton": "Open",
     "opening": "Opening...",
-    "addHostButton": "Pair host"
+    "refresh": "Refresh",
+    "noRemoteHost": "No other online remote host found yet. Switch to a remote host or ensure Portal is installed there."
+  },
+  "detected": {
+    "title": "Detected services",
+    "empty": "No listening web services detected yet. Start a service or enter a port above to open it directly.",
+    "agentBadge": "Agent",
+    "open": "Open",
+    "forwardedPrefix": "Local"
   },
   "forwards": {
-    "title": "Active & saved forwards",
-    "empty": "No forwards yet. Pick a paired host and port above to open a remote service locally.",
+    "title": "Forwarded ports",
+    "empty": "No active forwards yet. Click any detected service or enter a port above.",
     "open": "Open",
     "openInApp": "In-App",
     "copy": "Copy URL",
@@ -44,60 +51,27 @@
     "remove": "Remove",
     "statusActive": "Connected",
     "statusStarting": "Starting",
-    "statusReconnecting": "Reconnecting",
+    "statusReconnecting": "Connecting",
     "statusStopped": "Stopped",
     "statusError": "Error"
   },
-  "discovered": {
-    "title": "Authorized remote & workspace previews",
-    "empty": "No remote services advertised yet.",
-    "forwardOpen": "Forward & Open",
-    "pendingTag": "Pending approval"
-  },
-  "sharing": {
-    "title": "Share this host over Relay",
-    "enable": "Enable Relay sharing on this host",
-    "enableHint": "Allows paired devices to reach only explicitly authorized 127.0.0.1 ports via Paseo Relay.",
-    "status": "Relay status",
-    "routeId": "Route ID",
-    "createPairing": "Generate Pairing Code",
-    "pairLabelPlaceholder": "Device label (e.g. MacBook Pro)",
-    "pairPortsPlaceholder": "Initial ports (e.g. 8000, 3000)",
-    "pairingModalTitle": "One-time Pairing Code",
-    "pairingModalHint": "Switch to your Mac daemon in the host picker and paste this code once. Do not share it publicly.",
-    "copyCode": "Copy pairing code",
-    "codeCopied": "Pairing code copied",
-    "pasteTitle": "Pair a remote host",
-    "pastePlaceholder": "Paste paseo-portal://pair#... code",
-    "pairAction": "Pair host",
-    "pairedHostsTitle": "Paired remote hosts",
-    "pairedClientsTitle": "Paired client devices",
-    "revoke": "Revoke",
-    "authorizedTitle": "Authorized loopback ports",
-    "authorizePort": "Authorize",
-    "portPlaceholder": "Port",
-    "pathPlaceholder": "Path (/)",
-    "serviceNamePlaceholder": "Service name",
-    "pendingTitle": "Pending Agent preview requests",
-    "approve": "Approve",
-    "reject": "Reject",
-    "staticTitle": "Static HTML directory preview",
-    "staticDirPlaceholder": "/absolute/path/to/report-dir",
-    "startStatic": "Start preview",
-    "stopStatic": "Stop",
-    "rotateIdentity": "Rotate host key & revoke all"
+  "transport": {
+    "direct": "Direct / Tailscale",
+    "ssh": "SSH",
+    "relay": "Paseo Relay",
+    "paseo-rpc": "Paseo RPC"
   },
   "faults": {
-    "HOST_UNPAIRED": "Remote host is not paired.",
-    "AUTH_INVALID": "Invalid pairing credentials.",
-    "AUTH_REVOKED": "Pairing was revoked on the remote host.",
-    "PORT_NOT_AUTHORIZED": "Remote port is not explicitly authorized.",
-    "RELAY_UNREACHABLE": "Cannot reach Paseo Relay.",
-    "REMOTE_OFFLINE": "Remote host plugin is offline.",
+    "HOST_UNPAIRED": "Remote host metadata has not synced yet.",
+    "AUTH_INVALID": "Connection credentials invalid. Refresh and try again.",
+    "AUTH_REVOKED": "Remote host rotated its credentials.",
+    "PORT_NOT_AUTHORIZED": "Forwarding this port is blocked by local safety policy.",
+    "RELAY_UNREACHABLE": "Unable to reach remote host via Direct, SSH, or Relay.",
+    "REMOTE_OFFLINE": "Remote host is offline.",
     "REMOTE_SERVICE_UNAVAILABLE": "Nothing is listening on the remote loopback port.",
     "CONNECTION_INTERRUPTED": "Connection interrupted during transfer.",
     "PROTOCOL_UNSUPPORTED": "Unsupported protocol (only HTTP, SSE, and WebSocket).",
     "LOCAL_ORIGIN_REJECTED": "Local browser security check rejected the request.",
-    "INVALID_STATIC_ROOT": "Invalid or protected static directory."
+    "INVALID_STATIC_ROOT": "Invalid static directory."
   }
 }

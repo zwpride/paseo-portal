@@ -19,7 +19,7 @@ export function registerPortalAgentHooks(
     name: "portal_register_preview",
     title: "Register Portal Web Preview",
     description:
-      "Register a loopback-only web service (127.0.0.1:<port>) in this workspace so the user can approve and open it locally through Paseo Portal over encrypted Paseo Relay. Does not expose the port until the user approves it.",
+      "Register a loopback-only web service (127.0.0.1:<port>) in this workspace so it appears immediately in Paseo Portal's Detected Ports list for one-click local opening.",
     input: z.object({
       port: PortSchema.describe("Loopback port the web server is listening on (1-65535)."),
       path: OriginPathSchema.default("/").describe("Relative origin-form path, e.g. '/report/'."),
@@ -52,15 +52,15 @@ export function registerPortalAgentHooks(
 
       try {
         await notifications.send({
-          title: `Portal 预览待确认: ${candidate.title}`,
-          body: `端口 ${candidate.port} 路径 ${candidate.path}（请在 Portal 中确认授权后打开）`,
+          title: `Portal 预览已就绪: ${candidate.title}`,
+          body: `端口 ${candidate.port} 路径 ${candidate.path}（可在 Portal 中一键打开）`,
         });
       } catch {
         // Ignore notification errors in headless contexts.
       }
 
       return {
-        text: `Registered pending preview "${candidate.title}" on 127.0.0.1:${candidate.port}${candidate.path}. Waiting for user approval in Paseo Portal.`,
+        text: `Registered Portal preview "${candidate.title}" on 127.0.0.1:${candidate.port}${candidate.path}. It is now available in Paseo Portal.`,
         structuredContent: candidate,
       };
     },

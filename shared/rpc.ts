@@ -1,6 +1,7 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import {
+  AutoConnectBundleSchema,
   ForwardEntryStateSchema,
   LoopbackHostSchema,
   OptionalLocalPortSchema,
@@ -188,4 +189,65 @@ export const stopStaticPreview = defineRpc({
   name: "portal.sharing.stop-static-preview",
   input: z.object({ id: z.string().min(1) }),
   output: PortalFullStateSchema,
+});
+
+export const getAutoConnectBundle = defineRpc({
+  name: "portal.auto.bundle",
+  input: z.object({}),
+  output: AutoConnectBundleSchema,
+});
+
+export const syncRemoteBundle = defineRpc({
+  name: "portal.hosts.sync-bundle",
+  input: z.object({
+    bundle: AutoConnectBundleSchema.optional(),
+    bundles: z.array(AutoConnectBundleSchema).max(64).optional(),
+    sshTargetOverrides: z.record(z.string(), z.string().nullable()).optional(),
+  }),
+  output: z.object({
+    hosts: z.array(PairedRemoteHostSchema),
+    state: PortalFullStateSchema,
+  }),
+});
+
+export const scanListeningPorts = defineRpc({
+  name: "portal.ports.scan",
+  input: z.object({}),
+  output: PortalFullStateSchema,
+});
+
+export const bridgeOpen = defineRpc({
+  name: "portal.bridge.open",
+  input: z.object({
+    sessionId: z.string().min(1).max(128),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+  }),
+});
+
+export const bridgeSend = defineRpc({
+  name: "portal.bridge.send",
+  input: z.instanceof(Uint8Array),
+  output: z.object({
+    ok: z.boolean(),
+  }),
+});
+
+export const bridgeSubscribe = defineSubscription({
+  name: "portal.bridge.subscribe",
+  input: z.object({
+    sessionId: z.string().min(1).max(128),
+  }),
+  event: z.instanceof(Uint8Array),
+});
+
+export const bridgeClose = defineRpc({
+  name: "portal.bridge.close",
+  input: z.object({
+    sessionId: z.string().min(1).max(128),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+  }),
 });

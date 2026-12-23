@@ -1,6 +1,12 @@
-import { request as httpRequest, type ClientRequest, type IncomingMessage } from "node:http";
-import { timingSafeEqual } from "node:crypto";
-import { WebSocket, type RawData } from "ws";
+import { createHash, timingSafeEqual } from "node:crypto";
+import {
+  createServer,
+  request as httpRequest,
+  type ClientRequest,
+  type IncomingMessage,
+  type Server,
+} from "node:http";
+import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
   importPublicKey,
   importSecretKey,
@@ -10,6 +16,10 @@ import {
   type Transport,
 } from "@getpaseo/relay/e2ee";
 import { formatRelayPreimageAuthHeader } from "@getpaseo/relay/route-auth";
+import {
+  decodeTransportFrame,
+  encodeTransportFrame,
+} from "../shared/bridge-codec.js";
 import {
   createPortalFault,
   type PortalErrorCode,
@@ -53,6 +63,9 @@ import {
   truncateWsReason,
 } from "./ws-utils.js";
 
+const ALWAYS_BLOCKED_PORTS = new Set([6767]);
+const MAX_FALLBACK_REQ_BUFFER_BYTES = 1024 * 1024;
+
 interface ControlMessage {
   type: "sync" | "connected" | "disconnected";
   connectionIds?: string[];
@@ -64,6 +77,10 @@ interface UpstreamHttpStream {
   streamId: number;
   req: ClientRequest | null;
   res: IncomingMessage | null;
+  reqConnected: boolean;
+  reqEnded: boolean;
+  pendingChunks: Buffer[];
+  pendingBytes: number;
   closed: boolean;
 }
 
@@ -76,7 +93,9 @@ interface UpstreamWsStream {
 
 interface DataSession {
   connectionId: string;
-  ws: WebSocket;
+  transportKind: "relay" | "direct" | "paseo-rpc";
+  transport: Transport;
+  closeUnderlying: (code?: number, reason?: string) => void;
   channel: SecureChannel | null;
   mux: PortalMuxSession | null;
   authenticatedPairingId: string | null;
@@ -91,7 +110,18 @@ export interface RemoteNodeCallbacks {
   getPairings: () => PersistedPairing[];
   touchPairing: (pairingId: string) => void;
   getAuthorizedServices: () => AuthorizedService[];
+  getBlockedPorts?: () => Set<number>;
   onStatusChange?: () => void;
+}
+
+export interface RemoteNodeOptions {
+  reconnectBaseMs?: number;
+  reconnectMaxMs?: number;
+  heartbeatIntervalMs?: number;
+  enableRelay?: boolean;
+  enableDirect?: boolean;
+  directBindHost?: string;
+  restrictToAuthorizedPorts?: boolean;
 }
 
 export class PortalRemoteNode {
@@ -100,6 +130,10 @@ export class PortalRemoteNode {
   readonly #reconnectBaseMs: number;
   readonly #reconnectMaxMs: number;
   readonly #heartbeatIntervalMs: number;
+  readonly #enableRelay: boolean;
+  readonly #enableDirect: boolean;
+  readonly #directBindHost: string;
+  readonly #restrictToAuthorizedPorts: boolean;
 
   #running = false;
   #status: RemoteRelayStatus = "disabled";
@@ -108,22 +142,30 @@ export class PortalRemoteNode {
   #controlPingTimer: ReturnType<typeof setInterval> | null = null;
   #reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   #reconnectAttempt = 0;
+
+  #directServer: Server | null = null;
+  #directWss: WebSocketServer | null = null;
+  #directPort: number | null = null;
+  #directReadyPromise: Promise<number | null> | null = null;
+  #nextDirectSessionSeq = 1;
+
   #dataSessions = new Map<string, DataSession>();
+  #wsReassembly = new Map<string, { chunks: Uint8Array[]; isBinary: boolean }>();
 
   constructor(
     callbacks: RemoteNodeCallbacks,
     logger: SafeLogger,
-    options: {
-      reconnectBaseMs?: number;
-      reconnectMaxMs?: number;
-      heartbeatIntervalMs?: number;
-    } = {},
+    options: RemoteNodeOptions = {},
   ) {
     this.#callbacks = callbacks;
     this.#logger = logger;
     this.#reconnectBaseMs = options.reconnectBaseMs ?? 500;
     this.#reconnectMaxMs = options.reconnectMaxMs ?? 15_000;
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
+    this.#enableRelay = options.enableRelay ?? true;
+    this.#enableDirect = options.enableDirect ?? true;
+    this.#directBindHost = options.directBindHost ?? "0.0.0.0";
+    this.#restrictToAuthorizedPorts = options.restrictToAuthorizedPorts ?? false;
   }
 
   get status(): RemoteRelayStatus {
@@ -132,6 +174,10 @@ export class PortalRemoteNode {
 
   get fault(): PortalFault | null {
     return this.#fault;
+  }
+
+  get directPort(): number | null {
+    return this.#directPort;
   }
 
   getMetrics(): {
@@ -167,7 +213,19 @@ export class PortalRemoteNode {
     if (this.#running) return;
     this.#running = true;
     this.#reconnectAttempt = 0;
-    this.#connectControl();
+    if (this.#enableDirect) {
+      this.#directReadyPromise = this.#startDirectServer();
+    }
+    if (this.#enableRelay) {
+      this.#connectControl();
+    } else if (this.#enableDirect) {
+      this.#setStatus("ready", null);
+    }
+  }
+
+  async waitForDirectReady(): Promise<number | null> {
+    if (!this.#directReadyPromise) return this.#directPort;
+    return await this.#directReadyPromise;
   }
 
   stop(): void {
@@ -185,6 +243,7 @@ export class PortalRemoteNode {
       this.#controlWs = null;
       safeCloseWebSocket(ws, 1000, "remote sharing disabled");
     }
+    this.#stopDirectServer();
     for (const session of Array.from(this.#dataSessions.values())) {
       this.#closeDataSession(session, 1000, "remote sharing disabled");
     }
@@ -227,20 +286,206 @@ export class PortalRemoteNode {
   disconnectAllDataForTesting(): void {
     for (const session of Array.from(this.#dataSessions.values())) {
       try {
-        session.ws.terminate();
+        session.closeUnderlying(1006, "test disconnect");
       } catch {
         // Ignore.
       }
     }
   }
 
+  openRpcBridgeSession(
+    sessionId: string,
+    sendToClient: (bytes: Uint8Array) => void,
+    onClosed?: () => void,
+  ): void {
+    const key = `rpc:${sessionId}`;
+    const existing = this.#dataSessions.get(key);
+    if (existing) {
+      this.#closeDataSession(existing, 1000, "replaced");
+    }
+    const transport: Transport = {
+      send: async (data: string | ArrayBuffer) => {
+        const packet = encodeTransportFrame(data);
+        queueMicrotask(() => {
+          if (this.#dataSessions.has(key)) {
+            sendToClient(packet);
+          }
+        });
+      },
+      close: () => {
+        onClosed?.();
+      },
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+    };
+    this.#attachTransportSession(
+      key,
+      "paseo-rpc",
+      transport,
+      () => {
+        onClosed?.();
+      },
+    );
+  }
+
+  handleRpcBridgeData(sessionId: string, bytes: Uint8Array): void {
+    const key = `rpc:${sessionId}`;
+    const session = this.#dataSessions.get(key);
+    if (!session) return;
+    session.mux?.markInboundAlive();
+    const decoded = decodeTransportFrame(bytes);
+    if (!decoded) return;
+    queueMicrotask(() => {
+      const current = this.#dataSessions.get(key);
+      if (!current || current !== session) return;
+      current.transport.onmessage?.({
+        data: decoded.data,
+        isBinary: decoded.isBinary,
+      });
+    });
+  }
+
+  closeRpcBridgeSession(sessionId: string): void {
+    const session = this.#dataSessions.get(`rpc:${sessionId}`);
+    if (!session) return;
+    session.transport.onclose?.(1000, "rpc bridge closed");
+    this.#closeDataSession(session, 1000, "rpc bridge closed");
+  }
+
   #setStatus(status: RemoteRelayStatus, fault: PortalFault | null): void {
-    if (this.#status === status && this.#fault?.code === fault?.code && this.#fault?.message === fault?.message) {
+    if (
+      this.#status === status &&
+      this.#fault?.code === fault?.code &&
+      this.#fault?.message === fault?.message
+    ) {
       return;
     }
     this.#status = status;
     this.#fault = fault;
     this.#callbacks.onStatusChange?.();
+  }
+
+  #startDirectServer(): Promise<number | null> {
+    if (this.#directServer) {
+      return Promise.resolve(this.#directPort);
+    }
+    return new Promise((resolve) => {
+      const server = createServer((_req, res) => {
+        res.writeHead(404, { "Content-Type": "text/plain" });
+        res.end("Paseo Portal endpoint");
+      });
+      const wss = new WebSocketServer({
+        noServer: true,
+        perMessageDeflate: false,
+        maxPayload: 32 * 1024 * 1024,
+      });
+
+      server.on("upgrade", (req, socket, head) => {
+        const pathname = (req.url ?? "/").split("?")[0];
+        if (pathname !== "/portal") {
+          socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+          socket.destroy();
+          return;
+        }
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          this.#handleDirectConnection(ws);
+        });
+      });
+
+      server.once("error", (err) => {
+        this.#logger.warn(`direct portal listener failed: ${err.message}`);
+        this.#directServer = null;
+        this.#directWss = null;
+        this.#directPort = null;
+        resolve(null);
+      });
+
+      server.listen(0, this.#directBindHost, () => {
+        const addr = server.address();
+        if (!addr || typeof addr === "string") {
+          this.#directPort = null;
+          resolve(null);
+          return;
+        }
+        this.#directServer = server;
+        this.#directWss = wss;
+        this.#directPort = addr.port;
+        this.#callbacks.onStatusChange?.();
+        resolve(addr.port);
+      });
+    });
+  }
+
+  #stopDirectServer(): void {
+    const wss = this.#directWss;
+    const server = this.#directServer;
+    this.#directWss = null;
+    this.#directServer = null;
+    this.#directPort = null;
+    this.#directReadyPromise = null;
+    wss?.close();
+    if (server?.listening) {
+      try {
+        server.close();
+        server.closeAllConnections?.();
+      } catch {
+        // Ignore.
+      }
+    }
+  }
+
+  #handleDirectConnection(ws: WebSocket): void {
+    if (!this.#running) {
+      safeCloseWebSocket(ws, 1001, "stopping");
+      return;
+    }
+    const connectionId = `direct:${this.#nextDirectSessionSeq++}`;
+    const transport: Transport = {
+      send: async (data: string | ArrayBuffer) => {
+        await new Promise<void>((resolve, reject) => {
+          ws.send(data, (err) => (err ? reject(err) : resolve()));
+        });
+      },
+      close: (code?: number, reason?: string) => safeCloseWebSocket(ws, code, reason),
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+    };
+
+    const pingTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.ping();
+    }, 25_000);
+    pingTimer.unref?.();
+
+    const session = this.#attachTransportSession(
+      connectionId,
+      "direct",
+      transport,
+      (code, reason) => safeCloseWebSocket(ws, code, reason),
+      pingTimer,
+    );
+
+    ws.on("message", (raw, isBinary) => {
+      session.mux?.markInboundAlive();
+      const data = isBinary
+        ? rawDataToArrayBuffer(raw)
+        : Buffer.from(rawDataToUint8Array(raw)).toString("utf8");
+      transport.onmessage?.({ data, isBinary });
+    });
+
+    ws.on("pong", () => {
+      session.mux?.markInboundAlive();
+    });
+
+    ws.on("error", () => {
+      this.#logger.debug(`remote direct socket error (${connectionId})`);
+    });
+
+    ws.on("close", (code, reason) => {
+      transport.onclose?.(code, reason.toString("utf8"));
+      this.#closeDataSession(session, code, reason.toString("utf8"));
+    });
   }
 
   #connectControl(): void {
@@ -289,10 +534,10 @@ export class PortalRemoteNode {
       if (!msg) return;
       if (msg.type === "sync" && Array.isArray(msg.connectionIds)) {
         for (const connId of msg.connectionIds) {
-          this.#openDataSession(connId);
+          this.#openRelayDataSession(connId);
         }
       } else if (msg.type === "connected" && msg.connectionId) {
-        this.#openDataSession(msg.connectionId);
+        this.#openRelayDataSession(msg.connectionId);
       } else if (msg.type === "disconnected" && msg.connectionId) {
         const existing = this.#dataSessions.get(msg.connectionId);
         if (existing) {
@@ -324,7 +569,7 @@ export class PortalRemoteNode {
   }
 
   #scheduleReconnect(): void {
-    if (!this.#running || this.#reconnectTimer) return;
+    if (!this.#running || !this.#enableRelay || this.#reconnectTimer) return;
     const base = Math.min(
       this.#reconnectMaxMs,
       this.#reconnectBaseMs * Math.pow(2, Math.min(this.#reconnectAttempt, 6)),
@@ -338,7 +583,7 @@ export class PortalRemoteNode {
     this.#reconnectTimer.unref?.();
   }
 
-  #openDataSession(connectionId: string): void {
+  #openRelayDataSession(connectionId: string): void {
     if (!this.#running || this.#dataSessions.has(connectionId)) return;
     const identity = this.#callbacks.getIdentity();
     const relay = this.#callbacks.getRelayConfig();
@@ -359,22 +604,6 @@ export class PortalRemoteNode {
       perMessageDeflate: false,
     });
 
-    const session: DataSession = {
-      connectionId,
-      ws,
-      channel: null,
-      mux: null,
-      authenticatedPairingId: null,
-      streams: new Map(),
-      pingTimer: null,
-    };
-    this.#dataSessions.set(connectionId, session);
-
-    const keyPair: KeyPair = {
-      publicKey: importPublicKey(identity.publicKeyB64),
-      secretKey: importSecretKey(identity.secretKeyB64),
-    };
-
     const transport: Transport = {
       send: async (data: string | ArrayBuffer) => {
         await new Promise<void>((resolve, reject) => {
@@ -387,6 +616,19 @@ export class PortalRemoteNode {
       onerror: null,
     };
 
+    const session: DataSession = {
+      connectionId,
+      transportKind: "relay",
+      transport,
+      closeUnderlying: (code, reason) => safeCloseWebSocket(ws, code, reason),
+      channel: null,
+      mux: null,
+      authenticatedPairingId: null,
+      streams: new Map(),
+      pingTimer: null,
+    };
+    this.#dataSessions.set(connectionId, session);
+
     ws.on("open", () => {
       if (!this.#running || !this.#dataSessions.has(connectionId)) {
         ws.terminate();
@@ -396,54 +638,7 @@ export class PortalRemoteNode {
         if (ws.readyState === WebSocket.OPEN) ws.ping();
       }, 25_000);
       session.pingTimer.unref?.();
-
-      void openDaemonSecureChannel(transport, {
-        daemonKeyPair: keyPair,
-        minimumMode: "protected",
-        events: {
-          onopen: () => {
-            if (!session.channel) return;
-            session.mux = new PortalMuxSession({
-              channel: session.channel,
-              logger: this.#logger,
-              label: `remote:${connectionId.slice(0, 8)}`,
-              heartbeatIntervalMs: this.#heartbeatIntervalMs,
-              onFrame: (frame, ack) => this.#handleMuxFrame(session, frame, ack),
-              onClose: () => this.#closeDataSession(session, 1000, "mux closed"),
-            });
-          },
-          onmessage: (data) => {
-            session.mux?.handleRawMessage(data);
-          },
-          onclose: () => {
-            this.#closeDataSession(session, 1000, "secure channel closed");
-          },
-          onerror: () => {
-            this.#logger.debug(`remote secure channel error (${connectionId.slice(0, 8)})`);
-          },
-        },
-      })
-        .then((channel) => {
-          if (!this.#dataSessions.has(connectionId)) {
-            channel.close(1000, "session cancelled");
-            return;
-          }
-          session.channel = channel;
-          if (!session.mux && channel.isOpen()) {
-            session.mux = new PortalMuxSession({
-              channel,
-              logger: this.#logger,
-              label: `remote:${connectionId.slice(0, 8)}`,
-              heartbeatIntervalMs: this.#heartbeatIntervalMs,
-              onFrame: (frame, ack) => this.#handleMuxFrame(session, frame, ack),
-              onClose: () => this.#closeDataSession(session, 1000, "mux closed"),
-            });
-          }
-        })
-        .catch(() => {
-          this.#logger.warn(`remote Noise handshake rejected (${connectionId.slice(0, 8)})`);
-          this.#closeDataSession(session, 1008, "secure handshake failed");
-        });
+      this.#runNoiseDaemonHandshake(session);
     });
 
     ws.on("message", (raw, isBinary) => {
@@ -468,6 +663,97 @@ export class PortalRemoteNode {
     });
   }
 
+  #attachTransportSession(
+    connectionId: string,
+    transportKind: DataSession["transportKind"],
+    transport: Transport,
+    closeUnderlying: (code?: number, reason?: string) => void,
+    pingTimer: ReturnType<typeof setInterval> | null = null,
+  ): DataSession {
+    const session: DataSession = {
+      connectionId,
+      transportKind,
+      transport,
+      closeUnderlying,
+      channel: null,
+      mux: null,
+      authenticatedPairingId: null,
+      streams: new Map(),
+      pingTimer,
+    };
+    this.#dataSessions.set(connectionId, session);
+    this.#runNoiseDaemonHandshake(session);
+    return session;
+  }
+
+  #runNoiseDaemonHandshake(session: DataSession): void {
+    const identity = this.#callbacks.getIdentity();
+    const keyPair: KeyPair = {
+      publicKey: importPublicKey(identity.publicKeyB64),
+      secretKey: importSecretKey(identity.secretKeyB64),
+    };
+    const earlyMessages: Array<string | ArrayBuffer> = [];
+    const drainEarly = () => {
+      while (earlyMessages.length > 0 && session.mux && !session.mux.isClosed) {
+        session.mux.handleRawMessage(earlyMessages.shift()!);
+      }
+    };
+
+    void openDaemonSecureChannel(session.transport, {
+      daemonKeyPair: keyPair,
+      minimumMode: "protected",
+      events: {
+        onopen: () => {
+          if (!session.channel) return;
+          session.mux = new PortalMuxSession({
+            channel: session.channel,
+            logger: this.#logger,
+            label: `remote:${session.transportKind}:${session.connectionId.slice(0, 8)}`,
+            heartbeatIntervalMs: this.#heartbeatIntervalMs,
+            onFrame: (frame, ack) => this.#handleMuxFrame(session, frame, ack),
+            onClose: () => this.#closeDataSession(session, 1000, "mux closed"),
+          });
+          drainEarly();
+        },
+        onmessage: (data) => {
+          if (session.mux) {
+            session.mux.handleRawMessage(data);
+          } else {
+            earlyMessages.push(data);
+          }
+        },
+        onclose: () => {
+          this.#closeDataSession(session, 1000, "secure channel closed");
+        },
+        onerror: () => {
+          this.#logger.debug(`remote secure channel error (${session.connectionId.slice(0, 8)})`);
+        },
+      },
+    })
+      .then((channel) => {
+        if (!this.#dataSessions.has(session.connectionId)) {
+          channel.close(1000, "session cancelled");
+          return;
+        }
+        session.channel = channel;
+        if (!session.mux && channel.isOpen()) {
+          session.mux = new PortalMuxSession({
+            channel,
+            logger: this.#logger,
+            label: `remote:${session.transportKind}:${session.connectionId.slice(0, 8)}`,
+            heartbeatIntervalMs: this.#heartbeatIntervalMs,
+            onFrame: (frame, ack) => this.#handleMuxFrame(session, frame, ack),
+            onClose: () => this.#closeDataSession(session, 1000, "mux closed"),
+          });
+          drainEarly();
+        }
+      })
+      .catch(() => {
+        this.#logger.warn(`remote Noise handshake rejected (${session.connectionId.slice(0, 8)})`);
+        this.#closeDataSession(session, 1008, "secure handshake failed");
+      });
+  }
+
   #closeDataSession(session: DataSession, code: number, reason: string): void {
     if (!this.#dataSessions.delete(session.connectionId)) return;
     if (session.pingTimer) {
@@ -479,7 +765,11 @@ export class PortalRemoteNode {
     }
     session.streams.clear();
     session.mux?.close(code, reason);
-    safeCloseWebSocket(session.ws, code, reason);
+    try {
+      session.closeUnderlying(code, reason);
+    } catch {
+      // Ignore.
+    }
     this.#callbacks.onStatusChange?.();
   }
 
@@ -567,7 +857,10 @@ export class PortalRemoteNode {
 
     const expectedHex = Buffer.from(record.tokenHash, "hex");
     const actualHex = hashTokenBytes(meta.pairingToken);
-    if (expectedHex.byteLength !== actualHex.byteLength || !timingSafeEqual(expectedHex, actualHex)) {
+    if (
+      expectedHex.byteLength !== actualHex.byteLength ||
+      !timingSafeEqual(expectedHex, actualHex)
+    ) {
       session.mux?.sendControl(FrameType.AUTH_ERROR, 0, {
         meta: { code: "AUTH_INVALID", message: "Invalid pairing credential." } satisfies ErrorMeta,
       });
@@ -588,10 +881,26 @@ export class PortalRemoteNode {
     this.#callbacks.onStatusChange?.();
   }
 
-  #findAuthorizedService(port: number): AuthorizedService | undefined {
-    return this.#callbacks
+  #resolveTargetPort(port: number): { targetHost: "127.0.0.1" | "::1"; port: number } | null {
+    const authorized = this.#callbacks
       .getAuthorizedServices()
       .find((svc) => svc.enabled && svc.port === port);
+
+    if (this.#restrictToAuthorizedPorts) {
+      return authorized ? { targetHost: authorized.targetHost, port: authorized.port } : null;
+    }
+
+    if (ALWAYS_BLOCKED_PORTS.has(port) || port === this.#directPort) {
+      return null;
+    }
+    const extraBlocked = this.#callbacks.getBlockedPorts?.();
+    if (extraBlocked?.has(port)) {
+      return null;
+    }
+    return {
+      targetHost: authorized?.targetHost ?? "127.0.0.1",
+      port,
+    };
   }
 
   #getPublicServiceSummaries(): RemoteServiceSummary[] {
@@ -625,9 +934,9 @@ export class PortalRemoteNode {
       return;
     }
 
-    const service = this.#findAuthorizedService(meta.port);
-    if (!service) {
-      this.#logger.warn(`blocked unauthorized HTTP port ${meta.port}`);
+    const target = this.#resolveTargetPort(meta.port);
+    if (!target) {
+      this.#logger.warn(`blocked disallowed HTTP port ${meta.port}`);
       mux.sendControl(FrameType.STREAM_RESET, streamId, {
         meta: {
           code: "PORT_NOT_AUTHORIZED",
@@ -642,134 +951,175 @@ export class PortalRemoteNode {
       `HTTP ${meta.method} :${meta.port}${sanitizePathForLog(meta.path)}`,
     );
 
-    const upstreamHeaders = tuplesToHeaderObject(
-      rewriteRequestHeadersForUpstream(meta.headers, service.targetHost, service.port),
-    );
     const stream: UpstreamHttpStream = {
       kind: "http",
       streamId,
       req: null,
       res: null,
+      reqConnected: false,
+      reqEnded: false,
+      pendingChunks: [],
+      pendingBytes: 0,
       closed: false,
     };
     session.streams.set(streamId, stream);
     mux.initStream(streamId);
 
-    const req = httpRequest(
-      {
-        hostname: service.targetHost,
-        port: service.port,
-        method: meta.method,
-        path: meta.path,
-        headers: upstreamHeaders,
-      },
-      (res) => {
-        if (stream.closed || mux.isClosed) {
-          res.destroy();
-          return;
-        }
-        stream.res = res;
-        const headers = sanitizeResponseHeadersForTunnel(res.rawHeaders);
-        const headMeta: HttpResHeadMeta = {
-          statusCode: res.statusCode ?? 502,
-          statusMessage: res.statusMessage,
-          headers,
-        };
-        mux.sendControl(FrameType.HTTP_RES_HEAD, streamId, { meta: headMeta });
+    const attemptRequest = (host: "127.0.0.1" | "::1", isFallback: boolean) => {
+      if (stream.closed || mux.isClosed) return;
+      const upstreamHeaders = tuplesToHeaderObject(
+        rewriteRequestHeadersForUpstream(meta.headers, host, target.port),
+      );
+      const req = httpRequest(
+        {
+          hostname: host,
+          port: target.port,
+          method: meta.method,
+          path: meta.path,
+          headers: upstreamHeaders,
+        },
+        (res) => {
+          if (stream.closed || mux.isClosed) {
+            res.destroy();
+            return;
+          }
+          stream.reqConnected = true;
+          stream.pendingChunks = [];
+          stream.pendingBytes = 0;
+          stream.res = res;
+          const headers = sanitizeResponseHeadersForTunnel(res.rawHeaders);
+          const headMeta: HttpResHeadMeta = {
+            statusCode: res.statusCode ?? 502,
+            statusMessage: res.statusMessage,
+            headers,
+          };
+          mux.sendControl(FrameType.HTTP_RES_HEAD, streamId, { meta: headMeta });
 
-        if (meta.method.toUpperCase() === "HEAD") {
-          mux.sendControl(FrameType.HTTP_RES_END, streamId);
-          res.resume();
-          this.#finishStream(session, streamId);
-          return;
-        }
+          if (meta.method.toUpperCase() === "HEAD") {
+            mux.sendControl(FrameType.HTTP_RES_END, streamId);
+            res.resume();
+            this.#finishStream(session, streamId);
+            return;
+          }
 
-        let pumping = false;
-        const pumpQueue: Uint8Array[] = [];
-        let ended = false;
+          let pumping = false;
+          const pumpQueue: Uint8Array[] = [];
+          let ended = false;
 
-        const drainPump = async () => {
-          if (pumping) return;
-          pumping = true;
-          try {
-            while (pumpQueue.length > 0 && !stream.closed && !mux.isClosed) {
-              const chunk = pumpQueue.shift()!;
-              for (const slice of splitPayloadIntoChunks(chunk)) {
-                const ok = await mux.sendDataWithCredits(
-                  streamId,
-                  FrameType.HTTP_RES_DATA,
-                  slice,
-                );
-                if (!ok) {
-                  res.destroy();
-                  return;
+          const drainPump = async () => {
+            if (pumping) return;
+            pumping = true;
+            try {
+              while (pumpQueue.length > 0 && !stream.closed && !mux.isClosed) {
+                const chunk = pumpQueue.shift()!;
+                for (const slice of splitPayloadIntoChunks(chunk)) {
+                  const ok = await mux.sendDataWithCredits(
+                    streamId,
+                    FrameType.HTTP_RES_DATA,
+                    slice,
+                  );
+                  if (!ok) {
+                    res.destroy();
+                    return;
+                  }
                 }
               }
+              if (pumpQueue.length === 0 && !stream.closed) {
+                res.resume();
+              }
+              if (ended && pumpQueue.length === 0 && !stream.closed && !mux.isClosed) {
+                mux.sendControl(FrameType.HTTP_RES_END, streamId);
+                this.#finishStream(session, streamId);
+              }
+            } finally {
+              pumping = false;
             }
-            if (pumpQueue.length === 0 && !stream.closed) {
-              res.resume();
+          };
+
+          res.on("data", (chunk: Buffer) => {
+            if (stream.closed || mux.isClosed) return;
+            pumpQueue.push(chunk);
+            if (pumpQueue.length > 4) {
+              res.pause();
             }
-            if (ended && pumpQueue.length === 0 && !stream.closed && !mux.isClosed) {
-              mux.sendControl(FrameType.HTTP_RES_END, streamId);
-              this.#finishStream(session, streamId);
+            void drainPump();
+          });
+
+          res.on("end", () => {
+            ended = true;
+            void drainPump();
+          });
+
+          res.on("error", () => {
+            if (!stream.closed && !mux.isClosed) {
+              mux.sendControl(FrameType.STREAM_RESET, streamId, {
+                meta: {
+                  code: "CONNECTION_INTERRUPTED",
+                  message: "Upstream response stream interrupted.",
+                } satisfies ErrorMeta,
+              });
             }
-          } finally {
-            pumping = false;
-          }
-        };
+            this.#finishStream(session, streamId);
+          });
+        },
+      );
 
-        res.on("data", (chunk: Buffer) => {
-          if (stream.closed || mux.isClosed) return;
-          pumpQueue.push(chunk);
-          // Apply gentle backpressure if buffered chunks grow large.
-          if (pumpQueue.length > 4) {
-            res.pause();
-          }
-          void drainPump();
+      req.setNoDelay(true);
+      req.once("socket", (socket) => {
+        if (!socket.connecting) {
+          stream.reqConnected = true;
+          return;
+        }
+        socket.once("connect", () => {
+          stream.reqConnected = true;
+          stream.pendingChunks = [];
+          stream.pendingBytes = 0;
         });
-
-        res.on("end", () => {
-          ended = true;
-          void drainPump();
-        });
-
-        res.on("error", () => {
-          if (!stream.closed && !mux.isClosed) {
-            mux.sendControl(FrameType.STREAM_RESET, streamId, {
-              meta: {
-                code: "CONNECTION_INTERRUPTED",
-                message: "Upstream response stream interrupted.",
-              } satisfies ErrorMeta,
-            });
-          }
-          this.#finishStream(session, streamId);
-        });
-      },
-    );
-
-    req.setNoDelay(true);
-    stream.req = req;
-
-    req.on("error", (err) => {
-      if (stream.closed || mux.isClosed) return;
-      const errCode = (err as NodeJS.ErrnoException).code;
-      const code: PortalErrorCode =
-        errCode === "ECONNREFUSED" || errCode === "EHOSTUNREACH"
-          ? "REMOTE_SERVICE_UNAVAILABLE"
-          : "CONNECTION_INTERRUPTED";
-      const message =
-        code === "REMOTE_SERVICE_UNAVAILABLE"
-          ? `No service is listening on remote 127.0.0.1:${service.port}.`
-          : `Upstream HTTP error on remote port ${service.port}.`;
-      mux.sendControl(FrameType.STREAM_RESET, streamId, {
-        meta: {
-          code,
-          message,
-          statusCode: code === "REMOTE_SERVICE_UNAVAILABLE" ? 502 : 503,
-        } satisfies ErrorMeta,
       });
-      this.#finishStream(session, streamId);
-    });
+
+      stream.req = req;
+      if (isFallback) {
+        for (const chunk of stream.pendingChunks) {
+          req.write(chunk);
+        }
+        if (stream.reqEnded) {
+          req.end();
+        }
+      }
+
+      req.on("error", (err) => {
+        if (stream.closed || mux.isClosed) return;
+        const errCode = (err as NodeJS.ErrnoException).code;
+        if (
+          !isFallback &&
+          !stream.reqConnected &&
+          errCode === "ECONNREFUSED" &&
+          stream.pendingBytes <= MAX_FALLBACK_REQ_BUFFER_BYTES
+        ) {
+          const fallbackHost: "127.0.0.1" | "::1" = host === "127.0.0.1" ? "::1" : "127.0.0.1";
+          attemptRequest(fallbackHost, true);
+          return;
+        }
+        const code: PortalErrorCode =
+          errCode === "ECONNREFUSED" || errCode === "EHOSTUNREACH"
+            ? "REMOTE_SERVICE_UNAVAILABLE"
+            : "CONNECTION_INTERRUPTED";
+        const message =
+          code === "REMOTE_SERVICE_UNAVAILABLE"
+            ? `No service is listening on remote loopback port ${target.port}.`
+            : `Upstream HTTP error on remote port ${target.port}.`;
+        mux.sendControl(FrameType.STREAM_RESET, streamId, {
+          meta: {
+            code,
+            message,
+            statusCode: code === "REMOTE_SERVICE_UNAVAILABLE" ? 502 : 503,
+          } satisfies ErrorMeta,
+        });
+        this.#finishStream(session, streamId);
+      });
+    };
+
+    attemptRequest(target.targetHost, false);
   }
 
   #handleHttpReqData(
@@ -783,6 +1133,13 @@ export class PortalRemoteNode {
       return;
     }
     const copy = Buffer.from(payload);
+    if (!stream.reqConnected && stream.pendingBytes + copy.byteLength <= MAX_FALLBACK_REQ_BUFFER_BYTES) {
+      stream.pendingChunks.push(copy);
+      stream.pendingBytes += copy.byteLength;
+    } else if (!stream.reqConnected) {
+      stream.pendingChunks = [];
+      stream.pendingBytes = MAX_FALLBACK_REQ_BUFFER_BYTES + 1;
+    }
     const written = stream.req.write(copy);
     if (written) {
       ackConsumed(payload.byteLength);
@@ -796,6 +1153,7 @@ export class PortalRemoteNode {
     if (!stream || stream.kind !== "http" || stream.closed || !stream.req) {
       return;
     }
+    stream.reqEnded = true;
     stream.req.end();
   }
 
@@ -821,9 +1179,9 @@ export class PortalRemoteNode {
       return;
     }
 
-    const service = this.#findAuthorizedService(meta.port);
-    if (!service) {
-      this.#logger.warn(`blocked unauthorized WS port ${meta.port}`);
+    const target = this.#resolveTargetPort(meta.port);
+    if (!target) {
+      this.#logger.warn(`blocked disallowed WS port ${meta.port}`);
       mux.sendControl(FrameType.WS_OPEN_ERR, streamId, {
         meta: {
           code: "PORT_NOT_AUTHORIZED",
@@ -834,129 +1192,151 @@ export class PortalRemoteNode {
       return;
     }
 
-    const hostLiteral = service.targetHost === "::1" ? `[::1]:${service.port}` : `127.0.0.1:${service.port}`;
-    const wsUrl = `ws://${hostLiteral}${meta.path}`;
-    const headersObj = tuplesToHeaderObject(
-      rewriteRequestHeadersForUpstream(meta.headers, service.targetHost, service.port, {
-        isWebSocket: true,
-      }),
-    );
-
-    const upstreamWs = new WebSocket(wsUrl, meta.protocols.length > 0 ? meta.protocols : undefined, {
-      headers: headersObj as Record<string, string>,
-      perMessageDeflate: false,
-      handshakeTimeout: 10_000,
-      maxPayload: 32 * 1024 * 1024,
-    });
-
-    const stream: UpstreamWsStream = {
+    let currentStream: UpstreamWsStream | null = null;
+    session.streams.set(streamId, {
       kind: "ws",
       streamId,
-      ws: upstreamWs,
+      ws: null as unknown as WebSocket,
       closed: false,
-    };
-    session.streams.set(streamId, stream);
+    });
     mux.initStream(streamId);
 
-    let opened = false;
+    const attemptWs = (host: "127.0.0.1" | "::1", isFallback: boolean) => {
+      if (mux.isClosed) return;
+      const existing = session.streams.get(streamId);
+      if (!existing || existing.kind !== "ws" || existing.closed) return;
 
-    upstreamWs.on("upgrade", (res) => {
-      if (stream.closed || mux.isClosed) return;
-      opened = true;
-      const rawProto = res.headers["sec-websocket-protocol"];
-      const negotiatedProto =
-        (Array.isArray(rawProto) ? rawProto[0] : rawProto) ||
-        upstreamWs.protocol ||
-        undefined;
-      const okMeta: WsOpenOkMeta = {
-        protocol: negotiatedProto,
-        headers: sanitizeResponseHeadersForTunnel(res.rawHeaders).filter(
-          ([name]) => name.toLowerCase() === "set-cookie",
-        ),
-      };
-      mux.sendControl(FrameType.WS_OPEN_OK, streamId, { meta: okMeta });
-    });
+      const hostLiteral = host === "::1" ? `[::1]:${target.port}` : `127.0.0.1:${target.port}`;
+      const wsUrl = `ws://${hostLiteral}${meta.path}`;
+      const headersObj = tuplesToHeaderObject(
+        rewriteRequestHeadersForUpstream(meta.headers, host, target.port, {
+          isWebSocket: true,
+        }),
+      );
 
-    upstreamWs.on("open", () => {
-      if (!opened && !stream.closed && !mux.isClosed) {
-        opened = true;
-        mux.sendControl(FrameType.WS_OPEN_OK, streamId, {
-          meta: { protocol: upstreamWs.protocol || undefined } satisfies WsOpenOkMeta,
-        });
-      }
-    });
-
-    upstreamWs.on("unexpected-response", (_req, res) => {
-      if (stream.closed || mux.isClosed) {
-        res.resume();
-        return;
-      }
-      res.resume();
-      mux.sendControl(FrameType.WS_OPEN_ERR, streamId, {
-        meta: {
-          code: res.statusCode === 401 || res.statusCode === 403 ? "AUTH_INVALID" : "PROTOCOL_UNSUPPORTED",
-          message: `Upstream WebSocket upgrade rejected with HTTP ${res.statusCode ?? 502}.`,
-          statusCode: res.statusCode ?? 502,
-        } satisfies ErrorMeta,
+      const upstreamWs = new WebSocket(wsUrl, meta.protocols.length > 0 ? meta.protocols : undefined, {
+        headers: headersObj as Record<string, string>,
+        perMessageDeflate: false,
+        handshakeTimeout: 10_000,
+        maxPayload: 32 * 1024 * 1024,
       });
-      this.#finishStream(session, streamId);
-    });
 
-    let wsSendChain: Promise<void> = Promise.resolve();
-    upstreamWs.on("message", (raw: RawData, isBinary: boolean) => {
-      if (stream.closed || mux.isClosed) return;
-      const bytes = rawDataToUint8Array(raw);
-      const chunks = splitPayloadIntoChunks(bytes);
-      wsSendChain = wsSendChain.then(async () => {
-        if (chunks.length === 0) {
-          await mux.sendDataWithCredits(streamId, FrameType.WS_FRAME, new Uint8Array(0), {
-            flags: (isBinary ? WsFrameFlag.BINARY : 0) | WsFrameFlag.FIN,
+      const stream: UpstreamWsStream = {
+        kind: "ws",
+        streamId,
+        ws: upstreamWs,
+        closed: false,
+      };
+      currentStream = stream;
+      session.streams.set(streamId, stream);
+
+      let opened = false;
+      let retried = false;
+
+      upstreamWs.on("upgrade", (res) => {
+        if (stream.closed || mux.isClosed || currentStream !== stream) return;
+        opened = true;
+        const rawProto = res.headers["sec-websocket-protocol"];
+        const negotiatedProto =
+          (Array.isArray(rawProto) ? rawProto[0] : rawProto) ||
+          upstreamWs.protocol ||
+          undefined;
+        const okMeta: WsOpenOkMeta = {
+          protocol: negotiatedProto,
+          headers: sanitizeResponseHeadersForTunnel(res.rawHeaders).filter(
+            ([name]) => name.toLowerCase() === "set-cookie",
+          ),
+        };
+        mux.sendControl(FrameType.WS_OPEN_OK, streamId, { meta: okMeta });
+      });
+
+      upstreamWs.on("open", () => {
+        if (!opened && !stream.closed && !mux.isClosed && currentStream === stream) {
+          opened = true;
+          mux.sendControl(FrameType.WS_OPEN_OK, streamId, {
+            meta: { protocol: upstreamWs.protocol || undefined } satisfies WsOpenOkMeta,
           });
+        }
+      });
+
+      upstreamWs.on("unexpected-response", (_req, res) => {
+        if (stream.closed || mux.isClosed || currentStream !== stream) {
+          res.resume();
           return;
         }
-        for (let i = 0; i < chunks.length; i++) {
-          if (stream.closed || mux.isClosed) break;
-          const isLast = i === chunks.length - 1;
-          const flags = (isBinary ? WsFrameFlag.BINARY : 0) | (isLast ? WsFrameFlag.FIN : 0);
-          await mux.sendDataWithCredits(streamId, FrameType.WS_FRAME, chunks[i], { flags });
-        }
-      });
-    });
-
-    upstreamWs.on("close", (code, reason) => {
-      if (stream.closed) return;
-      wsSendChain.finally(() => {
-        if (stream.closed || mux.isClosed) return;
-        mux.sendControl(FrameType.WS_CLOSE, streamId, {
-          meta: {
-            code: normalizeWsCloseCode(code),
-            reason: truncateWsReason(reason.toString("utf8")),
-          } satisfies WsCloseMeta,
-        });
-        this.#finishStream(session, streamId);
-      });
-    });
-
-    upstreamWs.on("error", (err) => {
-      if (stream.closed || mux.isClosed) return;
-      if (!opened) {
-        const errCode = (err as NodeJS.ErrnoException).code;
+        res.resume();
         mux.sendControl(FrameType.WS_OPEN_ERR, streamId, {
           meta: {
-            code: errCode === "ECONNREFUSED" ? "REMOTE_SERVICE_UNAVAILABLE" : "CONNECTION_INTERRUPTED",
-            message:
-              errCode === "ECONNREFUSED"
-                ? `No WebSocket service listening on remote 127.0.0.1:${service.port}.`
-                : `Upstream WebSocket error on remote port ${service.port}.`,
-            statusCode: 502,
+            code: res.statusCode === 401 || res.statusCode === 403 ? "AUTH_INVALID" : "PROTOCOL_UNSUPPORTED",
+            message: `Upstream WebSocket upgrade rejected with HTTP ${res.statusCode ?? 502}.`,
+            statusCode: res.statusCode ?? 502,
           } satisfies ErrorMeta,
         });
         this.#finishStream(session, streamId);
-      }
-    });
-  }
+      });
 
-  #wsReassembly = new Map<string, { chunks: Uint8Array[]; isBinary: boolean }>();
+      let wsSendChain: Promise<void> = Promise.resolve();
+      upstreamWs.on("message", (raw: RawData, isBinary: boolean) => {
+        if (stream.closed || mux.isClosed || currentStream !== stream) return;
+        const bytes = rawDataToUint8Array(raw);
+        const chunks = splitPayloadIntoChunks(bytes);
+        wsSendChain = wsSendChain.then(async () => {
+          if (chunks.length === 0) {
+            await mux.sendDataWithCredits(streamId, FrameType.WS_FRAME, new Uint8Array(0), {
+              flags: (isBinary ? WsFrameFlag.BINARY : 0) | WsFrameFlag.FIN,
+            });
+            return;
+          }
+          for (let i = 0; i < chunks.length; i++) {
+            if (stream.closed || mux.isClosed) break;
+            const isLast = i === chunks.length - 1;
+            const flags = (isBinary ? WsFrameFlag.BINARY : 0) | (isLast ? WsFrameFlag.FIN : 0);
+            await mux.sendDataWithCredits(streamId, FrameType.WS_FRAME, chunks[i], { flags });
+          }
+        });
+      });
+
+      upstreamWs.on("close", (code, reason) => {
+        if (retried || stream.closed || currentStream !== stream) return;
+        wsSendChain.finally(() => {
+          if (retried || stream.closed || mux.isClosed || currentStream !== stream) return;
+          mux.sendControl(FrameType.WS_CLOSE, streamId, {
+            meta: {
+              code: normalizeWsCloseCode(code),
+              reason: truncateWsReason(reason.toString("utf8")),
+            } satisfies WsCloseMeta,
+          });
+          this.#finishStream(session, streamId);
+        });
+      });
+
+      upstreamWs.on("error", (err) => {
+        if (stream.closed || mux.isClosed || currentStream !== stream) return;
+        const errCode = (err as NodeJS.ErrnoException).code;
+        if (!opened && !isFallback && errCode === "ECONNREFUSED") {
+          retried = true;
+          const fallbackHost: "127.0.0.1" | "::1" = host === "127.0.0.1" ? "::1" : "127.0.0.1";
+          attemptWs(fallbackHost, true);
+          return;
+        }
+        if (!opened) {
+          mux.sendControl(FrameType.WS_OPEN_ERR, streamId, {
+            meta: {
+              code: errCode === "ECONNREFUSED" ? "REMOTE_SERVICE_UNAVAILABLE" : "CONNECTION_INTERRUPTED",
+              message:
+                errCode === "ECONNREFUSED"
+                  ? `No WebSocket service listening on remote loopback port ${target.port}.`
+                  : `Upstream WebSocket error on remote port ${target.port}.`,
+              statusCode: 502,
+            } satisfies ErrorMeta,
+          });
+          this.#finishStream(session, streamId);
+        }
+      });
+    };
+
+    attemptWs(target.targetHost, false);
+  }
 
   #handleWsFrameFromClient(
     session: DataSession,
@@ -964,7 +1344,7 @@ export class PortalRemoteNode {
     ackConsumed: (bytes: number) => void,
   ): void {
     const stream = session.streams.get(frame.streamId);
-    if (!stream || stream.kind !== "ws" || stream.closed) return;
+    if (!stream || stream.kind !== "ws" || stream.closed || !stream.ws) return;
     const isBinary = (frame.flags & WsFrameFlag.BINARY) !== 0;
     const isFin = (frame.flags & WsFrameFlag.FIN) !== 0;
     const key = `${session.connectionId}:${frame.streamId}`;
@@ -982,12 +1362,9 @@ export class PortalRemoteNode {
 
     const pending = this.#wsReassembly.get(key);
     let data: Buffer;
-    let totalBytes = frame.payload.byteLength;
     if (pending) {
       this.#wsReassembly.delete(key);
-      const parts = [...pending.chunks, frame.payload];
-      totalBytes = parts.reduce((sum, p) => sum + p.byteLength, 0);
-      data = Buffer.concat(parts);
+      data = Buffer.concat([...pending.chunks, frame.payload]);
     } else {
       data = Buffer.from(frame.payload);
     }
@@ -999,7 +1376,6 @@ export class PortalRemoteNode {
         () => ackConsumed(frame.payload.byteLength),
       );
     }
-    void totalBytes;
   }
 
   #handleWsCloseFromClient(
@@ -1010,7 +1386,9 @@ export class PortalRemoteNode {
     const stream = session.streams.get(streamId);
     if (!stream || stream.kind !== "ws") return;
     this.#wsReassembly.delete(`${session.connectionId}:${streamId}`);
-    safeCloseWebSocket(stream.ws, meta?.code ?? 1000, meta?.reason);
+    if (stream.ws) {
+      safeCloseWebSocket(stream.ws, meta?.code ?? 1000, meta?.reason);
+    }
     this.#finishStream(session, streamId);
   }
 
@@ -1038,13 +1416,11 @@ export class PortalRemoteNode {
       } catch {
         // Ignore.
       }
-    } else {
+    } else if (stream.ws) {
       safeCloseWebSocket(stream.ws, 1001, "stream reset");
     }
   }
 }
-
-import { createHash } from "node:crypto";
 
 function hashTokenBytes(token: string): Buffer {
   return createHash("sha256").update(token, "utf8").digest();

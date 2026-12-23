@@ -105,7 +105,42 @@ export const WorkspacePreviewMetadataSchema = z.object({
 });
 export type WorkspacePreviewMetadata = z.infer<typeof WorkspacePreviewMetadataSchema>;
 
+export const TransportKindSchema = z.enum(["direct", "ssh", "relay", "paseo-rpc"]);
+export type TransportKind = z.infer<typeof TransportKindSchema>;
+
+export const DetectedPortServiceSchema = z.object({
+  port: PortSchema,
+  processName: z.string().min(1).max(120),
+  commandLine: z.string().max(400).optional(),
+  label: z.string().min(1).max(120),
+  defaultPath: OriginPathSchema.default("/"),
+  framework: z.string().max(64).optional(),
+  workspaceId: z.string().min(1).optional(),
+  cwd: z.string().max(512).optional(),
+  source: z.enum(["scan", "agent"]),
+});
+export type DetectedPortService = z.infer<typeof DetectedPortServiceSchema>;
+
+export const AutoConnectBundleSchema = z.object({
+  v: z.literal(2),
+  hostId: z.string().min(1),
+  paseoServerId: z.string().min(1).nullable(),
+  hostLabel: z.string().min(1).max(120),
+  directEndpoints: z.array(z.string().min(1).max(255)).max(32),
+  sshTarget: z.string().min(1).max(255).nullable().optional(),
+  relayEndpoint: z.string().min(1).max(255),
+  relayUseTls: z.boolean(),
+  routeId: z.string().regex(/^rt-[a-z2-7]{52}$/),
+  publicKeyB64: z.string().min(1).max(256),
+  pairingId: z.string().min(1).max(128),
+  pairingToken: z.string().min(20).max(256),
+  detectedPorts: z.array(DetectedPortServiceSchema).max(128),
+  updatedAt: z.string().min(1),
+});
+export type AutoConnectBundle = z.infer<typeof AutoConnectBundleSchema>;
+
 export const PORTAL_WORKSPACE_METADATA_KEY = "portal/previews";
+export const PORTAL_AUTO_DISCOVERY_METADATA_KEY = "portal/auto-discovery";
 
 export const PairedHostStatusSchema = z.enum([
   "disconnected",
@@ -119,14 +154,19 @@ export type PairedHostStatus = z.infer<typeof PairedHostStatusSchema>;
 export const PairedRemoteHostSchema = z.object({
   id: z.string().min(1),
   hostId: z.string().min(1),
+  paseoServerId: z.string().nullable().optional(),
   label: z.string().min(1),
   relayEndpoint: z.string().min(1),
   relayUseTls: z.boolean(),
   routeIdPreview: z.string().min(1),
+  directEndpoints: z.array(z.string()).optional(),
+  sshTarget: z.string().nullable().optional(),
+  activeTransport: TransportKindSchema.nullable().default(null),
   status: PairedHostStatusSchema,
   fault: PortalFaultSchema.nullable(),
   reconnectAttempt: z.number().int().min(0),
   remoteServices: z.array(RemoteServiceSummarySchema),
+  detectedPorts: z.array(DetectedPortServiceSchema).default([]),
   lastConnectedAt: z.string().nullable(),
 });
 export type PairedRemoteHost = z.infer<typeof PairedRemoteHostSchema>;
@@ -153,6 +193,7 @@ export const ForwardEntryStateSchema = z.object({
   openUrl: z.string().nullable(),
   copyUrl: z.string().nullable(),
   enabled: z.boolean(),
+  activeTransport: TransportKindSchema.nullable().default(null),
   status: ForwardStatusSchema,
   fault: PortalFaultSchema.nullable(),
   activeStreams: z.number().int().min(0),
@@ -202,6 +243,10 @@ export const PortalFullStateSchema = z.object({
   version: z.string().min(1),
   hostLabel: z.string().min(1),
   hostId: z.string().min(1),
+  paseoServerId: z.string().nullable().default(null),
+  localControllerPort: z.number().int().nullable().default(null),
+  directPort: z.number().int().nullable().default(null),
+  detectedPorts: z.array(DetectedPortServiceSchema).default([]),
   settings: PortalHostSettingsSchema,
   forwards: z.array(ForwardEntryStateSchema),
   pairedHosts: z.array(PairedRemoteHostSchema),

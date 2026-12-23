@@ -1,25 +1,34 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { decodeBridgePacket } from "./shared/bridge-codec.js";
 import * as Rpc from "./shared/rpc.js";
 import { PORTAL_WORKSPACE_METADATA_KEY } from "./shared/types.js";
 import { PortalService } from "./server/portal-service.js";
+import { PaseoMetadataSync } from "./server/paseo-sync.js";
 import { registerPortalAgentHooks } from "./server/agent-hooks.js";
 
 export default function contribute(server: PluginServerContext) {
   const service = new PortalService();
+  const paseoSync = new PaseoMetadataSync();
   const ready = service.start();
   void ready.catch(() => {
     console.error("[portal] failed to initialize Portal service");
   });
 
+  const stopDiscoverySync = service.onDiscoveryChange(() => {
+    void paseoSync.sync(service);
+  });
   const hookCleanups = registerPortalAgentHooks(server, service);
 
-  server.handle(Rpc.getPortalState, async () => {
+  server.handle(Rpc.getPortalState, async (_input, { paseo }) => {
     await ready;
+    void paseoSync.sync(service, paseo);
     return service.getState();
   });
 
   server.handle(Rpc.subscribePortalState, async (_input, context) => {
     await ready;
+    paseoSync.rememberApi(context.paseo);
+    void paseoSync.sync(service, context.paseo);
     const unsubscribe = service.subscribe((snapshot) => {
       if (context.signal.aborted) return;
       void context.push(snapshot).catch(() => undefined);
@@ -27,6 +36,60 @@ export default function contribute(server: PluginServerContext) {
     return () => {
       unsubscribe();
     };
+  });
+
+  server.handle(Rpc.getAutoConnectBundle, async (_input, { paseo }) => {
+    await ready;
+    void paseoSync.sync(service, paseo);
+    return service.getAutoConnectBundle();
+  });
+
+  server.handle(Rpc.syncRemoteBundle, async (input, { paseo }) => {
+    await ready;
+    paseoSync.rememberApi(paseo);
+    const bundles = [
+      ...(input.bundle ? [input.bundle] : []),
+      ...(input.bundles ?? []),
+    ];
+    const hosts = await service.syncRemoteBundles(bundles, input.sshTargetOverrides);
+    return { hosts, state: service.getState() };
+  });
+
+  server.handle(Rpc.scanListeningPorts, async (_input, { paseo }) => {
+    await ready;
+    const state = await service.scanListeningPorts();
+    void paseoSync.sync(service, paseo);
+    return state;
+  });
+
+  server.handle(Rpc.bridgeOpen, async (input) => {
+    await ready;
+    return { ok: Boolean(input.sessionId) };
+  });
+
+  server.handle(Rpc.bridgeSend, async (input) => {
+    await ready;
+    const decoded = decodeBridgePacket(input);
+    if (!decoded) return { ok: false };
+    service.handleRpcBridgeData(decoded.sessionId, decoded.payload);
+    return { ok: true };
+  });
+
+  server.handle(Rpc.bridgeSubscribe, async (input, context) => {
+    await ready;
+    service.openRpcBridgeSession(input.sessionId, (bytes) => {
+      if (context.signal.aborted) return;
+      void context.push(bytes).catch(() => undefined);
+    });
+    return () => {
+      service.closeRpcBridgeSession(input.sessionId);
+    };
+  });
+
+  server.handle(Rpc.bridgeClose, async (input) => {
+    await ready;
+    service.closeRpcBridgeSession(input.sessionId);
+    return { ok: true };
   });
 
   server.handle(Rpc.updatePortalSettings, async (input) => {
@@ -131,6 +194,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   return async () => {
+    stopDiscoverySync();
     for (const cleanup of hookCleanups) {
       try {
         cleanup();

@@ -1,7 +1,7 @@
 {
   "name": "paseo-portal",
-  "version": "0.1.0",
-  "description": "VS Code-style local port forwarding for Paseo over end-to-end encrypted Paseo Relay (HTTP, SSE, WebSocket).",
+  "version": "0.2.0",
+  "description": "Zero-config VS Code-style local port forwarding for Paseo over Direct/Tailscale, SSH, Paseo Relay, and Paseo RPC (HTTP, SSE, WebSocket).",
   "license": "Apache-2.0",
   "author": "zwpride <zwpride@gmail.com>",
   "homepage": "https://github.com/zwpride/paseo-portal#readme",

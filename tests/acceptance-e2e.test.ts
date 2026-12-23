@@ -68,6 +68,10 @@ describe("end-to-end acceptance (A1-A8) & P1 hooks via local RelayDurableObject"
       hostLabel: "linux-alpha",
       defaultRelayEndpoint: relay.endpoint,
       defaultRelayUseTls: false,
+      restrictToAuthorizedPorts: true,
+      enableDirect: false,
+      enableLocalController: false,
+      portScanIntervalMs: 0,
     });
     remoteB = new PortalService({
       storage: new MemoryPortalStorage(),
@@ -75,6 +79,10 @@ describe("end-to-end acceptance (A1-A8) & P1 hooks via local RelayDurableObject"
       hostLabel: "linux-beta",
       defaultRelayEndpoint: relay.endpoint,
       defaultRelayUseTls: false,
+      restrictToAuthorizedPorts: true,
+      enableDirect: false,
+      enableLocalController: false,
+      portScanIntervalMs: 0,
     });
     mac = new PortalService({
       storage: new MemoryPortalStorage(),
@@ -82,6 +90,12 @@ describe("end-to-end acceptance (A1-A8) & P1 hooks via local RelayDurableObject"
       hostLabel: "mac-local",
       defaultRelayEndpoint: relay.endpoint,
       defaultRelayUseTls: false,
+      enableDirect: false,
+      enableRelay: false,
+      enableLocalController: false,
+      portScanIntervalMs: 0,
+      disableDirectDial: true,
+      disableSshDial: true,
     });
     await remoteA.start();
     await remoteB.start();
@@ -251,7 +265,7 @@ describe("end-to-end acceptance (A1-A8) & P1 hooks via local RelayDurableObject"
     expect(unauthRes.status).toBe(403);
     expect((await unauthRes.json()).error.code).toBe("PORT_NOT_AUTHORIZED");
 
-    // P1: agent preview requires approval before becoming authorized, and workspace cleanup revokes it
+    // P1: agent preview requires approval before becoming authorized (when restrictToAuthorizedPorts & autoApprove=false)
     const pending = remoteA.registerAgentPreview({
       workspaceId: "ws_test_1",
       workspaceCwd: tmpRoot,
@@ -259,6 +273,7 @@ describe("end-to-end acceptance (A1-A8) & P1 hooks via local RelayDurableObject"
       port: unauthorizedPort,
       path: "/",
       title: "Agent Preview",
+      autoApprove: false,
     });
     expect(remoteA.getState().sharing.pendingAgentPreviews.length).toBe(1);
     const stillBlocked = await fetch(`http://127.0.0.1:${fwdUnauth.forward.actualLocalPort}/`, {

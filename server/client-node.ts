@@ -1,11 +1,12 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import {
   createServer,
   type IncomingMessage,
   type Server,
   type ServerResponse,
 } from "node:http";
-import { once } from "node:events";
-import type { Duplex } from "node:stream";
+import { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import {
   openClientSecureChannel,
@@ -19,11 +20,13 @@ import {
   type PortalFault,
 } from "../shared/errors.js";
 import type {
+  DetectedPortService,
   ForwardEntryState,
   ForwardStatus,
   PairedHostStatus,
   PairedRemoteHost,
   RemoteServiceSummary,
+  TransportKind,
 } from "../shared/types.js";
 import {
   FrameType,
@@ -55,7 +58,7 @@ import {
   type LocalAuthState,
 } from "./local-security.js";
 import { buildPortalRelayWsUrl } from "./relay-url.js";
-import { createRelayAgent } from "./proxy-agent.js";
+import { createDirectWsAgent, createRelayAgent } from "./proxy-agent.js";
 import { sanitizePathForLog, type SafeLogger } from "./redact.js";
 import type { PersistedForward, PersistedPairedHost } from "./storage.js";
 import {
@@ -99,14 +102,20 @@ type ClientStream = PendingHttpStream | PendingWsStream;
 interface HostConnection {
   host: PersistedPairedHost;
   status: PairedHostStatus;
+  activeTransport: TransportKind | null;
   fault: PortalFault | null;
   reconnectAttempt: number;
   remoteServices: RemoteServiceSummary[];
+  detectedPorts: DetectedPortService[];
   lastConnectedAt: string | null;
   ws: WebSocket | null;
+  sshProc: ChildProcess | null;
+  externalCleanup: (() => void) | null;
   channel: SecureChannel | null;
   mux: PortalMuxSession | null;
   authenticated: boolean;
+  dialGen: number;
+  dialing: boolean;
   nextStreamId: number;
   streams: Map<number, ClientStream>;
   pingTimer: ReturnType<typeof setInterval> | null;
@@ -136,6 +145,95 @@ export interface ClientNodeCallbacks {
   onStateChange: () => void;
 }
 
+export interface ClientNodeOptions {
+  reconnectBaseMs?: number;
+  reconnectMaxMs?: number;
+  heartbeatIntervalMs?: number;
+  connectTimeoutMs?: number;
+  directTimeoutMs?: number;
+  sshTimeoutMs?: number;
+  disableDirect?: boolean;
+  disableSsh?: boolean;
+  disableRelay?: boolean;
+}
+
+function parseSshTarget(raw: string): { host: string; sshPort?: number } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("ssh://")) {
+    try {
+      const u = new URL(trimmed);
+      const hostname = u.hostname.replace(/^\[|\]$/g, "");
+      if (!hostname || hostname.startsWith("-")) return null;
+      const user = u.username ? decodeURIComponent(u.username) : "";
+      const host = user ? `${user}@${hostname}` : hostname;
+      const sshPort = u.port ? Number(u.port) : undefined;
+      if (sshPort !== undefined && (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535)) {
+        return null;
+      }
+      return { host, sshPort };
+    } catch {
+      return null;
+    }
+  }
+  if (/\s/.test(trimmed) || trimmed.startsWith("-")) return null;
+  const colonIdx = trimmed.lastIndexOf(":");
+  if (colonIdx > 0 && !trimmed.includes("]")) {
+    const maybePort = Number(trimmed.slice(colonIdx + 1));
+    if (Number.isInteger(maybePort) && maybePort >= 1 && maybePort <= 65535) {
+      return { host: trimmed.slice(0, colonIdx), sshPort: maybePort };
+    }
+  }
+  return { host: trimmed };
+}
+
+function extractPortFromEndpoint(endpoint: string): number | null {
+  const trimmed = endpoint.trim();
+  const idx = trimmed.lastIndexOf(":");
+  if (idx <= 0) return null;
+  const port = Number(trimmed.slice(idx + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return port;
+}
+
+function createChildProcessDuplex(child: ChildProcess): Duplex {
+  const duplex = new Duplex({
+    read() {},
+    write(chunk, encoding, callback) {
+      if (!child.stdin || child.stdin.destroyed) {
+        callback(new Error("SSH stdin closed"));
+        return;
+      }
+      child.stdin.write(chunk, encoding, callback);
+    },
+    destroy(err, callback) {
+      try {
+        if (!child.killed) child.kill();
+      } catch {
+        // Ignore.
+      }
+      callback(err);
+    },
+  });
+  child.stdout?.on("data", (chunk: Buffer) => {
+    duplex.push(chunk);
+  });
+  child.stdout?.on("end", () => {
+    duplex.push(null);
+  });
+  child.on("error", (err) => {
+    duplex.destroy(err);
+  });
+  child.on("exit", (code) => {
+    if (code !== 0 && code !== null) {
+      duplex.destroy(new Error(`ssh exited with code ${code}`));
+    } else {
+      duplex.push(null);
+    }
+  });
+  return duplex;
+}
+
 export class PortalClientNode {
   readonly #logger: SafeLogger;
   readonly #callbacks: ClientNodeCallbacks;
@@ -143,6 +241,11 @@ export class PortalClientNode {
   readonly #reconnectMaxMs: number;
   readonly #heartbeatIntervalMs: number;
   readonly #connectTimeoutMs: number;
+  readonly #directTimeoutMs: number;
+  readonly #sshTimeoutMs: number;
+  readonly #disableDirect: boolean;
+  readonly #disableSsh: boolean;
+  readonly #disableRelay: boolean;
 
   #hosts = new Map<string, HostConnection>();
   #forwards = new Map<string, ForwardRuntime>();
@@ -150,12 +253,7 @@ export class PortalClientNode {
   constructor(
     callbacks: ClientNodeCallbacks,
     logger: SafeLogger,
-    options: {
-      reconnectBaseMs?: number;
-      reconnectMaxMs?: number;
-      heartbeatIntervalMs?: number;
-      connectTimeoutMs?: number;
-    } = {},
+    options: ClientNodeOptions = {},
   ) {
     this.#callbacks = callbacks;
     this.#logger = logger;
@@ -163,25 +261,48 @@ export class PortalClientNode {
     this.#reconnectMaxMs = options.reconnectMaxMs ?? 15_000;
     this.#heartbeatIntervalMs = options.heartbeatIntervalMs ?? 20_000;
     this.#connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
+    this.#directTimeoutMs = options.directTimeoutMs ?? 1_500;
+    this.#sshTimeoutMs = options.sshTimeoutMs ?? 4_000;
+    this.#disableDirect = options.disableDirect ?? false;
+    this.#disableSsh = options.disableSsh ?? false;
+    this.#disableRelay = options.disableRelay ?? false;
   }
 
-  registerHost(host: PersistedPairedHost): void {
+  registerHost(host: PersistedPairedHost, detectedPorts: DetectedPortService[] = []): void {
     const existing = this.#hosts.get(host.id);
     if (existing) {
+      const credsChanged =
+        existing.host.routeId !== host.routeId ||
+        existing.host.publicKeyB64 !== host.publicKeyB64 ||
+        existing.host.pairingToken !== host.pairingToken ||
+        existing.host.relayEndpoint !== host.relayEndpoint ||
+        existing.host.relayUseTls !== host.relayUseTls;
       existing.host = host;
+      if (detectedPorts.length > 0) {
+        existing.detectedPorts = detectedPorts;
+      }
+      if (credsChanged && existing.ws) {
+        this.reconnectHost(host.id);
+      }
       return;
     }
     this.#hosts.set(host.id, {
       host,
       status: "disconnected",
+      activeTransport: null,
       fault: null,
       reconnectAttempt: 0,
       remoteServices: [],
+      detectedPorts,
       lastConnectedAt: host.lastConnectedAt,
       ws: null,
+      sshProc: null,
+      externalCleanup: null,
       channel: null,
       mux: null,
       authenticated: false,
+      dialGen: 0,
+      dialing: false,
       nextStreamId: 1,
       streams: new Map(),
       pingTimer: null,
@@ -189,6 +310,12 @@ export class PortalClientNode {
       readyWaiters: new Set(),
       stopped: false,
     });
+  }
+
+  updateHostDetectedPorts(hostRefId: string, detectedPorts: DetectedPortService[]): void {
+    const conn = this.#hosts.get(hostRefId);
+    if (!conn) return;
+    conn.detectedPorts = detectedPorts;
   }
 
   removeHost(hostRefId: string): void {
@@ -216,12 +343,12 @@ export class PortalClientNode {
       conn.fault = null;
       conn.reconnectAttempt = 0;
     }
-    if (!conn.ws && !conn.reconnectTimer) {
-      this.#dialHost(conn);
+    if (!conn.ws && !conn.dialing && !conn.reconnectTimer) {
+      void this.#dialHost(conn);
     } else if (conn.reconnectTimer) {
       clearTimeout(conn.reconnectTimer);
       conn.reconnectTimer = null;
-      this.#dialHost(conn);
+      void this.#dialHost(conn);
     }
 
     return await new Promise<boolean>((resolve) => {
@@ -251,13 +378,8 @@ export class PortalClientNode {
       clearTimeout(conn.reconnectTimer);
       conn.reconnectTimer = null;
     }
-    if (conn.ws) {
-      const ws = conn.ws;
-      conn.ws = null;
-      this.#teardownActiveSocket(conn, "manual reconnect");
-      safeCloseWebSocket(ws, 1000, "manual reconnect");
-    }
-    this.#dialHost(conn);
+    this.#teardownActiveSocket(conn, "manual reconnect");
+    void this.#dialHost(conn);
   }
 
   refreshHostServices(hostRefId: string): void {
@@ -270,10 +392,44 @@ export class PortalClientNode {
     }
   }
 
+  async attachExternalTransport(
+    hostRefId: string,
+    transport: Transport,
+    kind: TransportKind,
+    externalCleanup?: () => void,
+    timeoutMs = 6_000,
+  ): Promise<boolean> {
+    const conn = this.#hosts.get(hostRefId);
+    if (!conn) return false;
+    conn.stopped = false;
+    if (conn.reconnectTimer) {
+      clearTimeout(conn.reconnectTimer);
+      conn.reconnectTimer = null;
+    }
+    const gen = ++conn.dialGen;
+    this.#teardownActiveSocket(conn, `switching to ${kind}`);
+    conn.dialing = true;
+    conn.activeTransport = kind;
+    conn.externalCleanup = externalCleanup ?? null;
+    conn.status = "connecting";
+    this.#callbacks.onStateChange();
+
+    const ok = await this.#openSecureSessionOnTransport(conn, transport, kind, gen, timeoutMs);
+    conn.dialing = false;
+    if (!ok && conn.dialGen === gen) {
+      this.#handleHostDisconnect(
+        conn,
+        conn.fault ?? createPortalFault("CONNECTION_INTERRUPTED", `${kind} handshake failed.`),
+      );
+    }
+    return ok;
+  }
+
   getPairedHostStates(): PairedRemoteHost[] {
     return Array.from(this.#hosts.values()).map((conn) => ({
       id: conn.host.id,
       hostId: conn.host.hostId,
+      paseoServerId: conn.host.paseoServerId ?? null,
       label: conn.host.label,
       relayEndpoint: conn.host.relayEndpoint,
       relayUseTls: conn.host.relayUseTls,
@@ -281,10 +437,14 @@ export class PortalClientNode {
         conn.host.routeId.length > 16
           ? `${conn.host.routeId.slice(0, 10)}...${conn.host.routeId.slice(-6)}`
           : conn.host.routeId,
+      directEndpoints: conn.host.directEndpoints,
+      sshTarget: conn.host.sshTarget ?? null,
+      activeTransport: conn.status === "connected" ? conn.activeTransport : null,
       status: conn.status,
       fault: conn.fault,
       reconnectAttempt: conn.reconnectAttempt,
       remoteServices: conn.remoteServices,
+      detectedPorts: conn.detectedPorts,
       lastConnectedAt: conn.lastConnectedAt,
     }));
   }
@@ -299,10 +459,9 @@ export class PortalClientNode {
   }> {
     const conn = this.#hosts.get(config.hostRefId);
     if (!conn) {
-      throw new Error("Remote host is not paired.");
+      throw new Error("Remote host is not registered.");
     }
 
-    // Reuse existing running forward for the same (hostRefId, remotePort).
     for (const existing of this.#forwards.values()) {
       if (
         existing.config.hostRefId === config.hostRefId &&
@@ -370,7 +529,6 @@ export class PortalClientNode {
     runtime.actualPort = addr.port;
     this.#forwards.set(config.id, runtime);
 
-    // Trigger relay connection (non-fatal if currently unreachable; listener remains bound for A6 recovery).
     const connected = await this.connectHost(config.hostRefId, Math.min(this.#connectTimeoutMs, 6_000));
     if (connected) {
       runtime.status = "active";
@@ -381,7 +539,7 @@ export class PortalClientNode {
     } else {
       runtime.status = "reconnecting";
       runtime.lastFault =
-        conn.fault ?? createPortalFault("RELAY_UNREACHABLE", "Waiting for Relay connection...");
+        conn.fault ?? createPortalFault("RELAY_UNREACHABLE", "Connecting to remote host...");
     }
 
     const urls = buildLocalLaunchUrl(
@@ -453,6 +611,7 @@ export class PortalClientNode {
           openUrl: null,
           copyUrl: null,
           enabled: false,
+          activeTransport: null,
           status: "stopped",
           fault: null,
           activeStreams: 0,
@@ -494,12 +653,16 @@ export class PortalClientNode {
 
     let status: ForwardStatus = runtime.status;
     let fault = runtime.lastFault;
+    let activeTransport: TransportKind | null = null;
     if (host) {
       if (host.authenticated && host.mux?.isOpen) {
         status = "active";
-        fault = runtime.lastFault?.code === "REMOTE_SERVICE_UNAVAILABLE" || runtime.lastFault?.code === "PORT_NOT_AUTHORIZED"
-          ? runtime.lastFault
-          : null;
+        activeTransport = host.activeTransport;
+        fault =
+          runtime.lastFault?.code === "REMOTE_SERVICE_UNAVAILABLE" ||
+          runtime.lastFault?.code === "PORT_NOT_AUTHORIZED"
+            ? runtime.lastFault
+            : null;
       } else if (host.status === "auth_failed") {
         status = "error";
         fault = host.fault;
@@ -522,6 +685,7 @@ export class PortalClientNode {
       openUrl: urls?.launchUrl ?? null,
       copyUrl: urls?.displayUrl ?? null,
       enabled: true,
+      activeTransport,
       status,
       fault,
       activeStreams: runtime.activeStreams,
@@ -548,24 +712,160 @@ export class PortalClientNode {
     await once(server, "listening");
   }
 
-  #dialHost(conn: HostConnection): void {
+  async #dialHost(conn: HostConnection): Promise<void> {
     if (conn.stopped) return;
+    const gen = ++conn.dialGen;
+    conn.dialing = true;
     conn.status = conn.reconnectAttempt === 0 ? "connecting" : "reconnecting";
     this.#callbacks.onStateChange();
 
+    const isStale = () => conn.stopped || conn.dialGen !== gen;
+    const isAuthFailed = () => (conn.status as PairedHostStatus) === "auth_failed";
+
+    try {
+      // 1. Direct / Tailscale / LAN Noise NK WebSocket (fastest, bypasses proxy)
+      if (!this.#disableDirect && conn.host.directEndpoints?.length) {
+        const candidates = conn.host.directEndpoints.slice(0, 4);
+        for (const endpoint of candidates) {
+          if (isStale()) return;
+          const ok = await this.#tryDirectWs(conn, endpoint, gen);
+          if (ok) return;
+          if (isAuthFailed()) return;
+        }
+      }
+
+      // 2. SSH stdio tunnel to remote directPort (if sshTarget is known)
+      if (!this.#disableSsh && conn.host.sshTarget && conn.host.directEndpoints?.length) {
+        const directPort = extractPortFromEndpoint(conn.host.directEndpoints[0]);
+        const sshParsed = parseSshTarget(conn.host.sshTarget);
+        if (directPort && sshParsed && !isStale()) {
+          const ok = await this.#trySshTunnelWs(conn, sshParsed, directPort, gen);
+          if (ok) return;
+          if (isAuthFailed()) return;
+        }
+      }
+
+      // 3. Paseo Relay E2EE channel (NAT/firewall/proxy-safe fallback)
+      if (!this.#disableRelay && conn.host.relayEndpoint && !isStale()) {
+        const ok = await this.#tryRelayWs(conn, gen);
+        if (ok) return;
+        if (isAuthFailed()) return;
+      }
+    } finally {
+      if (conn.dialGen === gen) {
+        conn.dialing = false;
+      }
+    }
+
+    if (!isStale() && !conn.authenticated && !isAuthFailed()) {
+      this.#handleHostDisconnect(
+        conn,
+        conn.fault ??
+          createPortalFault(
+            "RELAY_UNREACHABLE",
+            "Unable to reach remote host via Direct/Tailscale, SSH, or Paseo Relay.",
+          ),
+      );
+    }
+  }
+
+  async #tryDirectWs(
+    conn: HostConnection,
+    endpoint: string,
+    gen: number,
+  ): Promise<boolean> {
+    const wsUrl = `ws://${endpoint}/portal`;
+    const ws = new WebSocket(wsUrl, {
+      agent: createDirectWsAgent(),
+      handshakeTimeout: this.#directTimeoutMs,
+      perMessageDeflate: false,
+    });
+    return await this.#tryWsTransport(conn, ws, "direct", gen, this.#directTimeoutMs + 1_000);
+  }
+
+  async #trySshTunnelWs(
+    conn: HostConnection,
+    sshTarget: { host: string; sshPort?: number },
+    directPort: number,
+    gen: number,
+  ): Promise<boolean> {
+    const args = [
+      "-T",
+      "-o",
+      "BatchMode=yes",
+      "-o",
+      `ConnectTimeout=${Math.max(2, Math.ceil(this.#sshTimeoutMs / 1000))}`,
+      "-o",
+      "ClearAllForwardings=yes",
+      "-o",
+      "ExitOnForwardFailure=yes",
+    ];
+    if (sshTarget.sshPort !== undefined) {
+      args.push("-p", String(sshTarget.sshPort));
+    }
+    args.push("-W", `127.0.0.1:${directPort}`, sshTarget.host);
+
+    let child: ChildProcess;
+    try {
+      child = spawn("ssh", args, {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      });
+    } catch {
+      return false;
+    }
+
+    const duplex = createChildProcessDuplex(child);
+    const ws = new WebSocket("ws://127.0.0.1/portal", {
+      createConnection: () => duplex,
+      handshakeTimeout: this.#sshTimeoutMs,
+      perMessageDeflate: false,
+    });
+    const ok = await this.#tryWsTransport(
+      conn,
+      ws,
+      "ssh",
+      gen,
+      this.#sshTimeoutMs + 1_500,
+      child,
+    );
+    if (!ok) {
+      try {
+        if (!child.killed) child.kill();
+      } catch {
+        // Ignore.
+      }
+    }
+    return ok;
+  }
+
+  async #tryRelayWs(conn: HostConnection, gen: number): Promise<boolean> {
     const wsUrl = buildPortalRelayWsUrl({
       endpoint: conn.host.relayEndpoint,
       useTls: conn.host.relayUseTls,
       routeId: conn.host.routeId,
       role: "client",
     });
-
     const ws = new WebSocket(wsUrl, {
       agent: createRelayAgent(wsUrl),
       handshakeTimeout: this.#connectTimeoutMs,
       perMessageDeflate: false,
     });
-    conn.ws = ws;
+    return await this.#tryWsTransport(conn, ws, "relay", gen, this.#connectTimeoutMs);
+  }
+
+  async #tryWsTransport(
+    conn: HostConnection,
+    ws: WebSocket,
+    kind: TransportKind,
+    gen: number,
+    authTimeoutMs: number,
+    sshProc?: ChildProcess,
+  ): Promise<boolean> {
+    if (conn.stopped || conn.dialGen !== gen) {
+      safeCloseWebSocket(ws, 1000, "cancelled");
+      return false;
+    }
 
     const transport: Transport = {
       send: async (data: string | ArrayBuffer) => {
@@ -579,62 +879,30 @@ export class PortalClientNode {
       onerror: null,
     };
 
-    ws.on("open", () => {
-      if (conn.ws !== ws || conn.stopped) {
-        ws.terminate();
-        return;
-      }
-      conn.pingTimer = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) ws.ping();
-      }, 25_000);
-      conn.pingTimer.unref?.();
-
-      void openClientSecureChannel(transport, {
-        daemonPublicKeyB64: conn.host.publicKeyB64,
-        minimumMode: "protected",
-        events: {
-          onopen: () => {
-            if (!conn.channel || conn.ws !== ws) return;
-            this.#attachMuxAndSendAuth(conn, conn.channel);
-          },
-          onmessage: (data) => {
-            conn.mux?.handleRawMessage(data);
-          },
-          onclose: () => {
-            if (conn.ws === ws) {
-              this.#handleHostDisconnect(
-                conn,
-                createPortalFault("CONNECTION_INTERRUPTED", "Relay session closed."),
-              );
-            }
-          },
-          onerror: () => {
-            this.#logger.debug(`client secure channel error (${conn.host.label})`);
-          },
-        },
-      })
-        .then((channel) => {
-          if (conn.ws !== ws || conn.stopped) {
-            channel.close(1000, "cancelled");
-            return;
-          }
-          conn.channel = channel;
-          if (!conn.mux && channel.isOpen()) {
-            this.#attachMuxAndSendAuth(conn, channel);
-          }
-        })
-        .catch(() => {
-          if (conn.ws === ws) {
-            this.#handleHostDisconnect(
-              conn,
-              createPortalFault(
-                "RELAY_UNREACHABLE",
-                "Failed Noise NK handshake with remote host (remote may be offline or key changed).",
-              ),
-            );
-          }
-        });
+    const opened = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      ws.once("open", () => finish(true));
+      ws.once("error", () => finish(false));
+      ws.once("close", () => finish(false));
     });
+
+    if (!opened || conn.stopped || conn.dialGen !== gen) {
+      safeCloseWebSocket(ws, 1000, "dial failed");
+      return false;
+    }
+
+    conn.ws = ws;
+    conn.sshProc = sshProc ?? null;
+    conn.activeTransport = kind;
+    conn.pingTimer = setInterval(() => {
+      if (ws.readyState === WebSocket.OPEN) ws.ping();
+    }, 25_000);
+    conn.pingTimer.unref?.();
 
     ws.on("message", (raw: RawData, isBinary: boolean) => {
       conn.mux?.markInboundAlive();
@@ -649,7 +917,7 @@ export class PortalClientNode {
     });
 
     ws.on("error", () => {
-      this.#logger.debug(`client relay socket error (${conn.host.label})`);
+      this.#logger.debug(`client ${kind} socket error (${conn.host.label})`);
     });
 
     ws.on("close", (code, reason) => {
@@ -661,18 +929,102 @@ export class PortalClientNode {
           ? conn.fault
           : createPortalFault(
               "RELAY_UNREACHABLE",
-              `Disconnected from Relay (${code}). Reconnecting...`,
+              `Disconnected from remote host (${code}). Reconnecting...`,
             ),
       );
     });
+
+    const authed = await this.#openSecureSessionOnTransport(conn, transport, kind, gen, authTimeoutMs);
+    if (!authed && conn.ws === ws && conn.status !== "auth_failed") {
+      this.#teardownActiveSocket(conn, `${kind} auth timeout`);
+    }
+    return authed;
   }
 
-  #attachMuxAndSendAuth(conn: HostConnection, channel: SecureChannel): void {
+  async #openSecureSessionOnTransport(
+    conn: HostConnection,
+    transport: Transport,
+    kind: TransportKind,
+    gen: number,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    let settled = false;
+    return await new Promise<boolean>((resolve) => {
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        conn.readyWaiters.delete(waiter);
+        resolve(ok);
+      };
+      const waiter = (ok: boolean) => done(ok);
+      const timer = setTimeout(() => done(false), timeoutMs);
+      conn.readyWaiters.add(waiter);
+
+      const earlyMessages: Array<string | ArrayBuffer> = [];
+      const drainEarly = () => {
+        while (earlyMessages.length > 0 && conn.mux && !conn.mux.isClosed) {
+          conn.mux.handleRawMessage(earlyMessages.shift()!);
+        }
+      };
+
+      void openClientSecureChannel(transport, {
+        daemonPublicKeyB64: conn.host.publicKeyB64,
+        minimumMode: "protected",
+        events: {
+          onopen: () => {
+            if (!conn.channel || conn.dialGen !== gen || conn.stopped) return;
+            this.#attachMuxAndSendAuth(conn, conn.channel, kind);
+            drainEarly();
+          },
+          onmessage: (data) => {
+            if (conn.mux) {
+              conn.mux.handleRawMessage(data);
+            } else {
+              earlyMessages.push(data);
+            }
+          },
+          onclose: () => {
+            if (conn.dialGen === gen) {
+              done(false);
+            }
+          },
+          onerror: () => {
+            this.#logger.debug(`client secure channel error (${conn.host.label}, ${kind})`);
+          },
+        },
+      })
+        .then((channel) => {
+          if (conn.dialGen !== gen || conn.stopped) {
+            channel.close(1000, "cancelled");
+            done(false);
+            return;
+          }
+          conn.channel = channel;
+          if (!conn.mux && channel.isOpen()) {
+            this.#attachMuxAndSendAuth(conn, channel, kind);
+            drainEarly();
+          }
+        })
+        .catch(() => {
+          if (conn.dialGen === gen) {
+            this.#logger.debug(`Noise handshake failed via ${kind} (${conn.host.label})`);
+            done(false);
+          }
+        });
+    });
+  }
+
+  #attachMuxAndSendAuth(
+    conn: HostConnection,
+    channel: SecureChannel,
+    kind: TransportKind,
+  ): void {
     if (conn.mux) return;
     conn.mux = new PortalMuxSession({
       channel,
       logger: this.#logger,
-      label: `client:${conn.host.label}`,
+      label: `client:${kind}:${conn.host.label}`,
       heartbeatIntervalMs: this.#heartbeatIntervalMs,
       onFrame: (frame, ack) => this.#handleMuxFrame(conn, frame, ack),
       onClose: () => {
@@ -704,12 +1056,17 @@ export class PortalClientNode {
       return;
     }
 
+    if (conn.dialing) {
+      conn.fault = fault;
+      this.#resolveWaiters(conn, false);
+      return;
+    }
+
     conn.status = "reconnecting";
     conn.fault = fault;
     this.#resolveWaiters(conn, false);
     this.#callbacks.onStateChange();
 
-    // Only auto-reconnect when at least one forward or active watcher uses this host.
     const hasForward = Array.from(this.#forwards.values()).some(
       (f) => f.config.hostRefId === conn.host.id,
     );
@@ -728,7 +1085,7 @@ export class PortalClientNode {
     conn.reconnectAttempt += 1;
     conn.reconnectTimer = setTimeout(() => {
       conn.reconnectTimer = null;
-      this.#dialHost(conn);
+      void this.#dialHost(conn);
     }, delay);
     conn.reconnectTimer.unref?.();
   }
@@ -744,13 +1101,31 @@ export class PortalClientNode {
     conn.channel = null;
     const ws = conn.ws;
     conn.ws = null;
+    const sshProc = conn.sshProc;
+    conn.sshProc = null;
+    const extCleanup = conn.externalCleanup;
+    conn.externalCleanup = null;
+
     mux?.close(1012, reason);
     if (ws) safeCloseWebSocket(ws, 1012, reason);
+    if (sshProc) {
+      try {
+        if (!sshProc.killed) sshProc.kill();
+      } catch {
+        // Ignore.
+      }
+    }
+    if (extCleanup) {
+      try {
+        extCleanup();
+      } catch {
+        // Ignore.
+      }
+    }
 
-    // Fail all in-flight streams immediately. NEVER replay POST/mutating HTTP requests!
     const interruptFault = createPortalFault(
       "CONNECTION_INTERRUPTED",
-      "Relay connection interrupted while request was in flight.",
+      "Connection interrupted while request was in flight.",
     );
     for (const stream of Array.from(conn.streams.values())) {
       this.#abortClientStream(stream, interruptFault);
@@ -760,6 +1135,7 @@ export class PortalClientNode {
 
   #disposeHostConnection(conn: HostConnection): void {
     conn.stopped = true;
+    conn.dialGen++;
     if (conn.reconnectTimer) {
       clearTimeout(conn.reconnectTimer);
       conn.reconnectTimer = null;
@@ -795,7 +1171,10 @@ export class PortalClientNode {
         for (const fwd of this.#forwards.values()) {
           if (fwd.config.hostRefId === conn.host.id) {
             fwd.status = "active";
-            if (fwd.lastFault?.code === "RELAY_UNREACHABLE" || fwd.lastFault?.code === "CONNECTION_INTERRUPTED") {
+            if (
+              fwd.lastFault?.code === "RELAY_UNREACHABLE" ||
+              fwd.lastFault?.code === "CONNECTION_INTERRUPTED"
+            ) {
               fwd.lastFault = null;
             }
           }
@@ -852,7 +1231,10 @@ export class PortalClientNode {
             meta?.message ?? "Remote stream reset.",
           );
           const runtime = this.#forwards.get(stream.forwardId);
-          if (runtime && (fault.code === "PORT_NOT_AUTHORIZED" || fault.code === "REMOTE_SERVICE_UNAVAILABLE")) {
+          if (
+            runtime &&
+            (fault.code === "PORT_NOT_AUTHORIZED" || fault.code === "REMOTE_SERVICE_UNAVAILABLE")
+          ) {
             runtime.lastFault = fault;
             this.#callbacks.onStateChange();
           }
@@ -885,7 +1267,7 @@ export class PortalClientNode {
     if (!conn || !conn.authenticated || !conn.mux?.isOpen) {
       const fault =
         conn?.fault ??
-        createPortalFault("RELAY_UNREACHABLE", "Relay connection is currently unavailable.");
+        createPortalFault("RELAY_UNREACHABLE", "Remote host connection is currently unavailable.");
       this.#writeJsonError(res, httpStatusForPortalError(fault.code), fault.code, fault.message);
       return;
     }
@@ -974,7 +1356,6 @@ export class PortalClientNode {
       this.#callbacks.onStateChange();
     }
     stream.res.writeHead(meta.statusCode, meta.statusMessage, tuplesToRawHeaders(rewritten));
-    // Flush headers immediately so SSE and streaming responses reach the browser with zero delay.
     stream.res.flushHeaders?.();
     stream.headersSent = true;
   }
@@ -1040,7 +1421,7 @@ export class PortalClientNode {
     const conn = this.#hosts.get(runtime.config.hostRefId);
     if (!conn || !conn.authenticated || !conn.mux?.isOpen) {
       socket.write(
-        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nRelay unavailable",
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nRemote host unavailable",
       );
       socket.destroy();
       return;
@@ -1100,7 +1481,6 @@ export class PortalClientNode {
     const runtime = this.#forwards.get(stream.forwardId);
     if (runtime) runtime.activeWebSockets += 1;
 
-    // Replace ws's auto-selected subprotocol with the exact one negotiated by upstream.
     const negotiated = meta?.protocol;
     const headersListener = (responseHeaders: string[]) => {
       for (let i = responseHeaders.length - 1; i >= 0; i--) {

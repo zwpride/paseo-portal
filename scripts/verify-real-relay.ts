@@ -79,7 +79,7 @@ function createHarness(label: string, authorizedPorts: number[], relayEndpoint =
       getAuthorizedServices: () => authorizedServices,
     },
     logger,
-    { reconnectBaseMs: 300, reconnectMaxMs: 2_000, heartbeatIntervalMs: 15_000 },
+    { reconnectBaseMs: 300, reconnectMaxMs: 2_000, heartbeatIntervalMs: 15_000, enableDirect: false, restrictToAuthorizedPorts: true },
   );
 
   return { identity, pairingId, pairingToken, pairings, authorizedServices, remote, logger, logs };

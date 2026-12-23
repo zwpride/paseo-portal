@@ -10,9 +10,24 @@ import {
 import type { Duplex } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 
+import {
+  isPrivateIpv4,
+  isTailscaleIpv4,
+  isTailscaleIpv6,
+} from "./net-discovery.js";
+
 function shouldBypassProxy(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (lower === "127.0.0.1" || lower === "localhost" || lower === "::1") {
+  if (
+    lower === "127.0.0.1" ||
+    lower === "localhost" ||
+    lower === "::1" ||
+    isTailscaleIpv4(lower) ||
+    isTailscaleIpv6(lower) ||
+    isPrivateIpv4(lower) ||
+    lower.startsWith("fc") ||
+    lower.startsWith("fd")
+  ) {
     return true;
   }
   const noProxyRaw = process.env.NO_PROXY || process.env.no_proxy || "";
@@ -108,6 +123,10 @@ class HttpConnectProxyAgent extends HttpsAgent {
 
     return undefined;
   }
+}
+
+export function createDirectWsAgent(): undefined {
+  return undefined;
 }
 
 export function createRelayAgent(wsUrlString: string): HttpAgent | HttpsAgent | undefined {
