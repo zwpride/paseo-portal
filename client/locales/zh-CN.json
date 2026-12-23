@@ -13,8 +13,10 @@
     "workspaceGroup": "当前工作区",
     "globalGroup": "其他运行中服务",
     "openPortalScreen": "总控台",
-    "modePreview": "内置预览",
-    "modeConnected": "本地映射",
+    "allPorts": "全部端口 ↗",
+    "modeLocal": "本机直连",
+    "modePreview": "内置预览模式",
+    "modeConnected": "本地映射已就绪",
     "empty": "暂未检测到监听服务",
     "quickPortPlaceholder": "端口",
     "quickPathPlaceholder": "/",
@@ -47,7 +49,7 @@
     "rechecking": "正在检测本机连接…",
     "recheckNotFound": "尚未检测到本机 Portal（127.0.0.1:18765–18774），请确认安装完成后重试。",
     "recheckFound": "已检测到本机 Portal，正在打开浏览器…",
-    "gitNoteLabel": "待仓库推送到 GitHub 后亦可使用：",
+    "gitNoteLabel": "通过 GitHub 一行命令安装：",
     "copyCmd": "复制",
     "copiedCmd": "已复制安装命令",
     "pollingHint": "正在自动检测 Mac 本地连接…",
@@ -59,10 +61,15 @@
     "close": "关闭"
   },
   "modeModal": {
+    "titleLocal": "本机直连与转发中心",
     "titlePreview": "内置预览模式",
     "titleConnected": "本地映射已就绪",
+    "descLocal": "当前主机上的服务会直接通过 127.0.0.1 打开；同时本机正在运行 Portal 转发控制器，为已连接的远端主机提供本地端口映射。",
     "descPreview": "当前通过 Paseo 内置 RPC 预览直接访问远端服务（零额外安装）。如需使用外部浏览器或 curl 访问 127.0.0.1，可随时在 Mac 安装一次 Portal。",
     "descConnected": "本机 Portal 控制器已就绪，远端服务可直接映射到本地回环端口，供外部浏览器与 curl 访问。",
+    "currentHostLabel": "当前主机",
+    "connectedRemotesLabel": "已连接远端主机",
+    "connectedRemotesCount": "{count} 台",
     "hostLabel": "远端主机",
     "localLabel": "本机控制器",
     "transportLabel": "当前通道",
@@ -90,6 +97,7 @@
     "installedToast": "已自动安装到 {host}",
     "unconfiguredTitle": "发现已连接主机尚未启用 Portal",
     "unconfiguredHint": "点击即可通过 Paseo 通道直接部署预打包插件，无需目标机有 npm、Git 或外网。",
+    "dismiss": "暂不提醒",
     "installFailed": "一键安装失败"
   },
   "settings": {
@@ -154,7 +162,8 @@
   },
   "detected": {
     "title": "检测到的服务",
-    "empty": "暂未检测到监听中的 Web 服务。启动服务后会自动出现在这里，也可以在上方直接输入端口打开。",
+    "empty": "暂未检测到监听中的 Web 服务",
+    "emptyHint": "启动服务后会自动出现在这里，也可以在上方直接输入端口预览。",
     "agentBadge": "Agent",
     "workspaceBadge": "当前工作区",
     "autoBadge": "自动转发",
@@ -196,6 +205,7 @@
   },
   "forwards": {
     "title": "正在转发",
+    "localHubTitle": "本机正在转发的远端端口",
     "empty": "暂无活跃转发。点击任意检测到的服务或输入端口即可立即打开。",
     "open": "浏览器",
     "openInApp": "内置 Web",

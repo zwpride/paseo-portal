@@ -18,7 +18,7 @@ import {
   copyText,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { encodeBridgePacket } from "../shared/bridge-codec.js";
 import * as Rpc from "../shared/rpc.js";
@@ -48,8 +48,10 @@ import {
 import {
   LOCAL_HOST_SELECTOR,
   buildDetectedItems,
+  filterForwardsForHostView,
   formatErrorMessage,
   invokeOpenBrowserSafely,
+  isPeerRunningLocalController,
   normalizeLocalPath,
   resolveBuiltinWebTarget,
   resolveLocalHostSelection,
@@ -130,9 +132,11 @@ function ActionButton({
   onPress,
   colors,
   primary,
+  soft,
   danger,
   disabled,
   subtle,
+  iconName,
 }: {
   label: string;
   loadingLabel?: string;
@@ -140,12 +144,21 @@ function ActionButton({
   onPress: () => void;
   colors: PluginSurfaceProps["theme"]["colors"];
   primary?: boolean;
+  soft?: boolean;
   danger?: boolean;
   disabled?: boolean;
   subtle?: boolean;
+  iconName?: ComponentProps<typeof Icon>["name"];
 }) {
   const isDisabled = Boolean(disabled || loading);
   const displayLabel = loading ? (loadingLabel ?? `${label}…`) : label;
+  const textColor = primary
+    ? colors.accentForeground
+    : danger
+      ? colors.statusDanger
+      : soft
+        ? colors.accent
+        : colors.foreground;
 
   return (
     <Pressable
@@ -155,30 +168,34 @@ function ActionButton({
       onPress={onPress}
       style={(pressState) => {
         const { pressed, hovered } = pressState as { pressed: boolean; hovered?: boolean };
-        const baseBg = primary ? colors.accent : subtle ? colors.surface1 : colors.surface2;
+        const baseBg = primary ? colors.accent : soft || subtle ? colors.surface1 : colors.surface2;
         const hoverBg = primary ? colors.accent : colors.surface2;
         return {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
           paddingHorizontal: subtle ? 8 : 11,
           paddingVertical: subtle ? 5 : 6,
           borderRadius: 6,
           borderWidth: 1,
           borderColor: danger
             ? colors.statusDanger
-            : primary
+            : primary || soft
               ? colors.accent
               : hovered && !isDisabled
                 ? colors.accent
                 : colors.border,
           backgroundColor: hovered && !isDisabled ? hoverBg : baseBg,
-          opacity: isDisabled ? 0.55 : pressed ? 0.72 : hovered ? 0.92 : 1,
+          opacity: isDisabled ? 0.55 : pressed ? 0.72 : hovered ? 0.94 : 1,
           transform: [{ scale: pressed && !isDisabled ? 0.97 : 1 }],
           ...({ cursor: isDisabled ? "default" : "pointer" } as ViewStyle),
         };
       }}
     >
+      {iconName ? <Icon name={iconName} size={12} color={textColor} /> : null}
       <Text
         style={{
-          color: primary ? colors.accentForeground : danger ? colors.statusDanger : colors.foreground,
+          color: textColor,
           fontSize: subtle ? 11 : 12,
           fontWeight: "600",
         }}
@@ -341,6 +358,7 @@ export function PortalPortsView({
   } | null>(null);
   const [modeModalOpen, setModeModalOpen] = useState(false);
   const [missingPortalPeers, setMissingPortalPeers] = useState<Array<{ serverId: string; label: string }>>([]);
+  const [dismissedPeerIds, setDismissedPeerIds] = useState<string[]>([]);
   const [peerInstallState, setPeerInstallState] = useState<{ serverId: string; stage: PeerInstallStage } | null>(null);
   const [peerInstallLogs, setPeerInstallLogs] = useState<string[]>([]);
   const [peerInstallError, setPeerInstallError] = useState<string | null>(null);
@@ -366,6 +384,22 @@ export function PortalPortsView({
   }, [hostState, localCtrl]);
 
   const controllerState = isLocalHostView ? hostState : (localCtrl?.state ?? null);
+  const currentRemotePairedHost = useMemo(() => {
+    if (isLocalHostView || !controllerState || !hostState) return null;
+    return controllerState.pairedHosts.find((h) => h.hostId === hostState.hostId) ?? null;
+  }, [controllerState, hostState, isLocalHostView]);
+  const pairedServerIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    for (const ph of hostState?.pairedHosts ?? []) {
+      if (ph.paseoServerId) ids.add(ph.paseoServerId);
+    }
+    for (const ph of controllerState?.pairedHosts ?? []) {
+      if (ph.paseoServerId) ids.add(ph.paseoServerId);
+    }
+    return Array.from(ids).sort().join(",");
+  }, [controllerState?.pairedHosts, hostState?.pairedHosts]);
+  const localCtrlServerId = localCtrl?.state.paseoServerId ?? "";
+  const localCtrlHostLabel = localCtrl?.state.hostLabel ?? "";
   const openBrowser = navigation?.openBrowser;
 
   const checkLocal = useCallback(async () => {
@@ -405,9 +439,8 @@ export function PortalPortsView({
   }, [checkLocal, getBundle, getState, toast]);
 
   useEffect(() => {
-    if (isLocalHostView && selectedHostRefId !== LOCAL_HOST_SELECTOR) return;
     void refreshCurrentHostWorkspaces();
-  }, [hostWorkspaceRefs.length, isLocalHostView, refreshCurrentHostWorkspaces, selectedHostRefId]);
+  }, [hostWorkspaceRefs.length, refreshCurrentHostWorkspaces]);
 
   useSubscription(Rpc.subscribePortalState, {}, (next) => {
     setHostState(next);
@@ -500,6 +533,12 @@ export function PortalPortsView({
         if (!cancelled) setMissingPortalPeers([]);
         return;
       }
+      const pairedServerIdSet = new Set(pairedServerIdsKey ? pairedServerIdsKey.split(",") : []);
+      const effectiveLocalCtrlState = localCtrlHostLabel
+        ? { paseoServerId: localCtrlServerId || null, hostLabel: localCtrlHostLabel }
+        : isLocalHostView && hostState
+          ? { paseoServerId: hostState.paseoServerId, hostLabel: hostState.hostLabel }
+          : null;
       const bundles: AutoConnectBundle[] = [];
       const wsMap: Record<string, WorkspaceIndex> = {};
       const missing: Array<{ serverId: string; label: string }> = [];
@@ -511,21 +550,26 @@ export function PortalPortsView({
           if (idx) {
             wsMap[peer.serverId] = idx;
           }
-          let foundBundle = false;
+          let hasDiscoveryMeta = false;
           for (const ws of list.entries) {
             const raw = ws.metadata?.[PORTAL_AUTO_DISCOVERY_METADATA_KEY];
+            if (raw !== undefined && raw !== null) {
+              hasDiscoveryMeta = true;
+            }
             const parsed = AutoConnectBundleSchema.safeParse(raw);
             if (parsed.success) {
               bundles.push(parsed.data);
-              foundBundle = true;
+              hasDiscoveryMeta = true;
               break;
             }
           }
-          if (!foundBundle) {
-            const alreadyPaired = (controllerState?.pairedHosts ?? []).some(
-              (ph) => ph.paseoServerId === peer.serverId,
-            );
-            if (!alreadyPaired) {
+          if (!hasDiscoveryMeta) {
+            const isLocalSelfPeer = isPeerRunningLocalController({
+              peer: { serverId: peer.serverId, label: peer.label },
+              localCtrlState: effectiveLocalCtrlState,
+            });
+            const alreadyPaired = pairedServerIdSet.has(peer.serverId);
+            if (!isLocalSelfPeer && !alreadyPaired) {
               missing.push({ serverId: peer.serverId, label: peer.label });
             }
           }
@@ -552,7 +596,18 @@ export function PortalPortsView({
     return () => {
       cancelled = true;
     };
-  }, [controllerState?.pairedHosts, host.id, hostState?.paseoServerId, hosts, isLocalHostView, peerScanNonce, syncBundles]);
+  }, [
+    host.id,
+    hostState?.hostLabel,
+    hostState?.paseoServerId,
+    hosts,
+    isLocalHostView,
+    localCtrlHostLabel,
+    localCtrlServerId,
+    pairedServerIdsKey,
+    peerScanNonce,
+    syncBundles,
+  ]);
 
   const handleInstallToUnconfiguredPeer = useCallback(
     async (peer: { serverId: string; label: string }) => {
@@ -698,7 +753,7 @@ export function PortalPortsView({
     [t, toast],
   );
 
-  const isLocalDirectSelected = isLocalHostView && selectedHostRefId === LOCAL_HOST_SELECTOR;
+  const isLocalDirectSelected = isLocalHostView;
 
   const allDetectedItems = useMemo(
     () =>
@@ -871,7 +926,7 @@ export function PortalPortsView({
       const useLocalDirect =
         override?.localOnly ||
         override?.hostRefId === LOCAL_HOST_SELECTOR ||
-        (isLocalHostView && !override?.hostRefId && selectedHostRefId === LOCAL_HOST_SELECTOR);
+        (isLocalHostView && !override?.hostRefId);
 
       if (useLocalDirect) {
         setOpeningKey(key);
@@ -887,7 +942,7 @@ export function PortalPortsView({
       setOpeningKey(key);
       try {
         if (isLocalHostView) {
-          const targetHostId = override?.hostRefId ?? selectedHostRefId;
+          const targetHostId = override?.hostRefId;
           if (!targetHostId || targetHostId === LOCAL_HOST_SELECTOR) {
             toast.error(t("quick.noRemoteHost"));
             return;
@@ -908,7 +963,7 @@ export function PortalPortsView({
           }
         } else if (localCtrl) {
           await openViaLocalController(localCtrl, {
-            hostRefId: override?.hostRefId,
+            hostRefId: override?.hostRefId ?? currentRemotePairedHost?.id ?? undefined,
             port,
             path,
             name,
@@ -923,6 +978,7 @@ export function PortalPortsView({
       }
     },
     [
+      currentRemotePairedHost?.id,
       handleOpenExternal,
       isLocalHostView,
       localCtrl,
@@ -931,7 +987,6 @@ export function PortalPortsView({
       openViaLocalController,
       pathText,
       portText,
-      selectedHostRefId,
       t,
       toast,
     ],
@@ -960,7 +1015,7 @@ export function PortalPortsView({
       const useLocalDirect =
         input.localOnly ||
         input.hostRefId === LOCAL_HOST_SELECTOR ||
-        (isLocalHostView && !input.hostRefId && selectedHostRefId === LOCAL_HOST_SELECTOR);
+        (isLocalHostView && !input.hostRefId);
 
       if (useLocalDirect) {
         setOpeningKey(key);
@@ -981,7 +1036,7 @@ export function PortalPortsView({
 
       if (isLocalHostView || localCtrl) {
         await handleOpen({
-          hostRefId: input.hostRefId,
+          hostRefId: input.hostRefId ?? (!isLocalHostView ? currentRemotePairedHost?.id : undefined),
           port: input.port,
           path: cleanPath,
           name: input.label,
@@ -995,7 +1050,7 @@ export function PortalPortsView({
         const found = await checkLocal();
         if (found) {
           await openViaLocalController(found, {
-            hostRefId: input.hostRefId,
+            hostRefId: input.hostRefId ?? currentRemotePairedHost?.id ?? undefined,
             port: input.port,
             path: cleanPath,
             name: input.label,
@@ -1008,7 +1063,7 @@ export function PortalPortsView({
             bindScope: input.bindScope,
           });
           setExtModalContext({
-            hostRefId: input.hostRefId,
+            hostRefId: input.hostRefId ?? currentRemotePairedHost?.id ?? undefined,
             serverId: input.serverId,
             cwd: input.cwd,
             workspaceId: input.workspaceId,
@@ -1023,12 +1078,12 @@ export function PortalPortsView({
     },
     [
       checkLocal,
+      currentRemotePairedHost?.id,
       handleOpen,
       handleOpenExternal,
       isLocalHostView,
       localCtrl,
       openViaLocalController,
-      selectedHostRefId,
       t,
       toast,
     ],
@@ -1410,21 +1465,70 @@ export function PortalPortsView({
     [colors, compactHeader, layout.compact],
   );
 
-  const activeForwards = controllerState?.forwards ?? [];
+  const handleQuickPreview = useCallback(() => {
+    const p = Number(portText.trim());
+    if (!Number.isInteger(p) || p < 1 || p > 65535) {
+      toast.error(t("quick.invalidPort"));
+      return;
+    }
+    openInEnhancedWeb(p, normalizeLocalPath(pathText));
+  }, [openInEnhancedWeb, pathText, portText, t, toast]);
+
+  const activeForwards = useMemo(
+    () =>
+      filterForwardsForHostView({
+        isLocalHostView,
+        currentRemotePairedHostId: currentRemotePairedHost?.id ?? null,
+        forwards: controllerState?.forwards ?? [],
+      }),
+    [controllerState?.forwards, currentRemotePairedHost?.id, isLocalHostView],
+  );
+  const visibleMissingPeers = useMemo(() => {
+    const dismissedSet = new Set(dismissedPeerIds);
+    const pairedSet = new Set(pairedServerIdsKey ? pairedServerIdsKey.split(",") : []);
+    const effectiveLocalCtrlState = localCtrlHostLabel
+      ? { paseoServerId: localCtrlServerId || null, hostLabel: localCtrlHostLabel }
+      : isLocalHostView && hostState
+        ? { paseoServerId: hostState.paseoServerId, hostLabel: hostState.hostLabel }
+        : null;
+    return missingPortalPeers.filter((peer) => {
+      if (dismissedSet.has(peer.serverId)) return false;
+      if (pairedSet.has(peer.serverId)) return false;
+      if (
+        isPeerRunningLocalController({
+          peer,
+          localCtrlState: effectiveLocalCtrlState,
+        })
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    dismissedPeerIds,
+    hostState,
+    isLocalHostView,
+    localCtrlHostLabel,
+    localCtrlServerId,
+    missingPortalPeers,
+    pairedServerIdsKey,
+  ]);
+  const showUnconfiguredPeersCard =
+    visibleMissingPeers.length > 0 || Boolean(peerInstallError) || peerInstallLogs.length > 0;
   const autoForwardOn = Boolean((controllerState ?? hostState)?.settings.autoForwardNewPorts);
   const canForwardExternally = isLocalHostView || Boolean(localCtrl);
+  const modePillLabel = isLocalHostView
+    ? t("header.modeLocal")
+    : canForwardExternally
+      ? t("header.modeConnected")
+      : t("header.modePreview");
+  const modeModalA11yLabel = isLocalHostView
+    ? t("modeModal.titleLocal")
+    : canForwardExternally
+      ? t("modeModal.titleConnected")
+      : t("modeModal.titlePreview");
   const activeWebTab = webTabs.find((tab) => tab.id === activeWebTabId) ?? webTabs[0] ?? null;
   const hostTailscaleIp = getTailscaleIp(hostState);
-  const currentPairedHost = useMemo(() => {
-    if (!controllerState) return null;
-    if (isLocalHostView) {
-      return controllerState.pairedHosts.find((h) => h.id === selectedHostRefId) ?? null;
-    }
-    if (hostState) {
-      return controllerState.pairedHosts.find((h) => h.hostId === hostState.hostId) ?? null;
-    }
-    return null;
-  }, [controllerState, hostState, isLocalHostView, selectedHostRefId]);
   const extBuiltinTarget = extModalTarget
     ? computeBuiltinWebTarget(extModalTarget.port, extModalTarget.path, {
         serverId: extModalContext?.serverId,
@@ -1510,21 +1614,23 @@ export function PortalPortsView({
         open={modeModalOpen}
         onOpenChange={setModeModalOpen}
         connected={canForwardExternally}
-        hostLabel={isLocalHostView && currentPairedHost ? currentPairedHost.label : host.label}
+        isLocalSelf={isLocalHostView}
+        connectedRemoteCount={controllerState?.pairedHosts.length ?? 0}
+        hostLabel={host.label}
         currentHostId={host.id}
         localLabel={
           isLocalHostView
-            ? (hostState?.hostLabel ?? host.label)
+            ? localCtrl
+              ? `${hostState?.hostLabel ?? host.label} (:${localCtrl.port})`
+              : (hostState?.hostLabel ?? host.label)
             : localCtrl
               ? `${localCtrl.state.hostLabel} (:${localCtrl.port})`
               : null
         }
         activeTransportLabel={
-          currentPairedHost?.activeTransport
-            ? transportLabel(currentPairedHost.activeTransport)
-            : isLocalHostView
-              ? t("quick.localHostPrefix")
-              : null
+          !isLocalHostView && currentRemotePairedHost?.activeTransport
+            ? transportLabel(currentRemotePairedHost.activeTransport)
+            : null
         }
         tailscaleIp={hostTailscaleIp}
         theme={theme}
@@ -1597,17 +1703,29 @@ export function PortalPortsView({
       <ScrollView contentContainerStyle={styles.content}>
         {/* Header */}
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexShrink: 1 }}>
             <Icon name="Waypoints" size={compactHeader ? 16 : 20} color={colors.accent} />
             <Text style={styles.title}>{compactHeader ? t("nav.panelTitle") : t("nav.title")}</Text>
-            <Text style={styles.muted}>· {host.label}</Text>
+            <View
+              style={{
+                paddingHorizontal: 8,
+                paddingVertical: 2,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: colors.surface1,
+                maxWidth: 220,
+              }}
+            >
+              <Text numberOfLines={1} style={[styles.muted, { fontWeight: "600" }]}>
+                {host.label}
+              </Text>
+            </View>
           </View>
           <View style={styles.row}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={
-                canForwardExternally ? t("modeModal.titleConnected") : t("modeModal.titlePreview")
-              }
+              accessibilityLabel={modeModalA11yLabel}
               onPress={() => setModeModalOpen(true)}
               style={(pressState) => {
                 const { pressed, hovered } = pressState as { pressed: boolean; hovered?: boolean };
@@ -1625,7 +1743,7 @@ export function PortalPortsView({
                       ? colors.accent
                       : colors.border,
                   backgroundColor: colors.surface1,
-                  opacity: pressed ? 0.72 : hovered ? 0.92 : 1,
+                  opacity: pressed ? 0.72 : hovered ? 0.94 : 1,
                   ...({ cursor: "pointer" } as ViewStyle),
                 };
               }}
@@ -1645,13 +1763,13 @@ export function PortalPortsView({
                   fontWeight: "600",
                 }}
               >
-                {canForwardExternally ? t("modeModal.titleConnected") : t("modeModal.titlePreview")}
+                {modePillLabel}
               </Text>
             </Pressable>
             {webTabs.length > 0 ? (
               <ActionButton
                 label={`${t("quick.backToWeb")} (${webTabs.length})`}
-                primary
+                soft
                 subtle
                 onPress={() => setViewMode("web")}
                 colors={colors}
@@ -1662,7 +1780,7 @@ export function PortalPortsView({
                 label={autoForwardOn ? t("quick.autoForwardOn") : t("quick.autoForwardOff")}
                 loading={togglingAutoForward}
                 loadingLabel={t("settings.saving")}
-                primary={autoForwardOn && webTabs.length === 0}
+                soft={autoForwardOn}
                 subtle
                 onPress={() => void handleToggleAutoForwardNew()}
                 colors={colors}
@@ -1670,6 +1788,7 @@ export function PortalPortsView({
             ) : null}
             <ActionButton
               label={t("quick.refresh")}
+              iconName="RefreshCw"
               loading={refreshing}
               loadingLabel={t("viewer.loadingShort")}
               subtle
@@ -1679,184 +1798,174 @@ export function PortalPortsView({
           </View>
         </View>
 
-        {/* Reverse 1-click install bar for connected online hosts without Portal */}
-        {missingPortalPeers.length > 0 || peerInstallError ? (
-          <View style={[styles.card, { borderColor: peerInstallError ? colors.statusDanger : colors.accent }]}>
-            <View style={{ gap: 2 }}>
-              <Text style={styles.sectionTitle}>{t("oneClick.unconfiguredTitle")}</Text>
-              <Text style={styles.muted}>{t("oneClick.unconfiguredHint")}</Text>
-            </View>
-            {missingPortalPeers.length > 0 ? (
-              <View style={styles.row}>
-                {missingPortalPeers.map((peer) => {
-                  const isInstalling = peerInstallState?.serverId === peer.serverId;
-                  const stageLabel = isInstalling
-                    ? peerInstallState.stage === "bundling"
-                      ? t("oneClick.stageBundling")
-                      : peerInstallState.stage === "connecting"
-                        ? t("oneClick.stageConnecting").replace("{host}", peer.label)
-                        : peerInstallState.stage === "transferring"
-                          ? t("oneClick.stageTransferring").replace("{host}", peer.label)
-                          : t("oneClick.stageActivating").replace("{host}", peer.label)
-                    : undefined;
-                  return (
-                    <ActionButton
-                      key={peer.serverId}
-                      label={t("oneClick.installToPeer").replace("{host}", peer.label)}
-                      loading={isInstalling}
-                      loadingLabel={stageLabel}
-                      disabled={Boolean(peerInstallState)}
-                      primary
-                      subtle
-                      onPress={() => void handleInstallToUnconfiguredPeer(peer)}
-                      colors={colors}
-                    />
-                  );
-                })}
-              </View>
-            ) : null}
-            <InstallLogViewer
-              colors={colors}
-              logs={peerInstallLogs}
-              error={peerInstallError}
-              expanded={showPeerInstallLogs}
-              onToggleExpanded={() => setShowPeerInstallLogs((v) => !v)}
-            />
-          </View>
-        ) : null}
-
-        {/* Quick open bar */}
+        {/* Quick open unified omnibox */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>{t("quick.title")}</Text>
-          <View style={{ gap: 8 }}>
-            {isLocalHostView && controllerState ? (
-              <View style={styles.row}>
-                {controllerState.pairedHosts.map((h) => (
-                  <ActionButton
-                    key={h.id}
-                    label={h.activeTransport ? `${h.label} (${transportLabel(h.activeTransport)})` : h.label}
-                    primary={selectedHostRefId === h.id}
-                    subtle
-                    onPress={() => setSelectedHostRefId(h.id)}
-                    colors={colors}
-                  />
-                ))}
-                {hostState ? (
-                  <ActionButton
-                    label={`${t("quick.localHostPrefix")} · ${hostState.hostLabel}`}
-                    primary={selectedHostRefId === LOCAL_HOST_SELECTOR}
-                    subtle
-                    onPress={() => setSelectedHostRefId(LOCAL_HOST_SELECTOR)}
-                    colors={colors}
-                  />
-                ) : null}
-              </View>
-            ) : null}
-            {isLocalHostView && (!controllerState || controllerState.pairedHosts.length === 0) ? (
-              <Text style={styles.muted}>{t("quick.localOnlyHint")}</Text>
-            ) : null}
-            <View style={styles.row}>
+          <View style={styles.row}>
+            <View
+              style={{
+                flex: 1,
+                minWidth: 210,
+                flexDirection: "row",
+                alignItems: "center",
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: colors.surface0,
+                overflow: "hidden",
+              }}
+            >
+              <Text
+                style={{
+                  color: colors.foregroundMuted,
+                  fontSize: 12,
+                  fontFamily: "monospace",
+                  paddingLeft: 10,
+                }}
+              >
+                :
+              </Text>
               <TextInput
-                style={[styles.input, { width: 118 }]}
+                style={{
+                  width: 82,
+                  paddingHorizontal: 4,
+                  paddingVertical: 7,
+                  color: colors.accent,
+                  fontSize: 13,
+                  fontWeight: "700",
+                  fontFamily: "monospace",
+                  fontVariant: ["tabular-nums"],
+                }}
                 value={portText}
                 onChangeText={setPortText}
-                placeholder={t("quick.portPlaceholder")}
+                onSubmitEditing={handleQuickPreview}
+                placeholder={t("header.quickPortPlaceholder")}
                 placeholderTextColor={colors.foregroundMuted}
                 keyboardType="number-pad"
               />
+              <View style={{ width: 1, alignSelf: "stretch", backgroundColor: colors.border }} />
               <TextInput
-                style={[styles.input, { flex: 1, minWidth: 120 }]}
+                style={{
+                  flex: 1,
+                  minWidth: 96,
+                  paddingHorizontal: 10,
+                  paddingVertical: 7,
+                  color: colors.foreground,
+                  fontSize: 12,
+                  fontFamily: "monospace",
+                }}
                 value={pathText}
                 onChangeText={setPathText}
+                onSubmitEditing={handleQuickPreview}
                 placeholder={t("quick.pathPlaceholder")}
                 placeholderTextColor={colors.foregroundMuted}
               />
-              <ActionButton
-                label={t("quick.openButton")}
-                primary
-                disabled={!portText.trim()}
-                onPress={() => {
-                  const p = Number(portText.trim());
-                  if (!Number.isInteger(p) || p < 1 || p > 65535) {
-                    toast.error(t("quick.invalidPort"));
-                    return;
-                  }
-                  openInEnhancedWeb(p, normalizeLocalPath(pathText));
-                }}
-                colors={colors}
-              />
-              {onOpenWebBeside ? (
-                <ActionButton
-                  label={t("quick.openBeside")}
-                  disabled={!portText.trim()}
-                  onPress={() => {
-                    const p = Number(portText.trim());
-                    if (!Number.isInteger(p) || p < 1 || p > 65535) {
-                      toast.error(t("quick.invalidPort"));
-                      return;
-                    }
-                    onOpenWebBeside(p, normalizeLocalPath(pathText));
-                  }}
-                  colors={colors}
-                />
-              ) : null}
-              {openBrowser ? (
-                <ActionButton
-                  label={t("quick.openBuiltinWeb")}
-                  disabled={!portText.trim()}
-                  onPress={() => {
-                    const p = Number(portText.trim());
-                    if (!Number.isInteger(p) || p < 1 || p > 65535) {
-                      toast.error(t("quick.invalidPort"));
-                      return;
-                    }
-                    handleOpenInBuiltinWeb(p, normalizeLocalPath(pathText));
-                  }}
-                  colors={colors}
-                />
-              ) : null}
-              <ActionButton
-                label={t("row.externalBrowser")}
-                loading={openingKey === "quick"}
-                loadingLabel={t("quick.opening")}
-                disabled={!portText.trim()}
-                onPress={() => {
-                  const p = Number(portText.trim());
-                  if (!Number.isInteger(p) || p < 1 || p > 65535) {
-                    toast.error(t("quick.invalidPort"));
-                    return;
-                  }
-                  const cleanP = normalizeLocalPath(pathText);
-                  const matchedSvc = visibleDetected.find((item) => item.service.port === p)?.service;
-                  void handleSmartExternalBrowser({
-                    port: p,
-                    path: cleanP,
-                    label: matchedSvc?.label,
-                    bindScope: matchedSvc ? getBindScope(matchedSvc) : undefined,
-                    loadingKey: "quick",
-                    localOnly: isLocalDirectSelected,
-                  });
-                }}
-                colors={colors}
-              />
             </View>
+            <ActionButton
+              label={t("row.preview")}
+              primary
+              disabled={!portText.trim()}
+              onPress={handleQuickPreview}
+              colors={colors}
+            />
+            {onOpenWebBeside ? (
+              <ActionButton
+                label={t("detected.openBeside")}
+                subtle
+                disabled={!portText.trim()}
+                onPress={() => {
+                  const p = Number(portText.trim());
+                  if (!Number.isInteger(p) || p < 1 || p > 65535) {
+                    toast.error(t("quick.invalidPort"));
+                    return;
+                  }
+                  onOpenWebBeside(p, normalizeLocalPath(pathText));
+                }}
+                colors={colors}
+              />
+            ) : null}
+            {openBrowser ? (
+              <ActionButton
+                label={t("quick.openBuiltinWeb")}
+                subtle
+                disabled={!portText.trim()}
+                onPress={() => {
+                  const p = Number(portText.trim());
+                  if (!Number.isInteger(p) || p < 1 || p > 65535) {
+                    toast.error(t("quick.invalidPort"));
+                    return;
+                  }
+                  handleOpenInBuiltinWeb(p, normalizeLocalPath(pathText));
+                }}
+                colors={colors}
+              />
+            ) : null}
+            <ActionButton
+              label={t("row.externalBrowser")}
+              subtle
+              loading={openingKey === "quick"}
+              loadingLabel={t("quick.opening")}
+              disabled={!portText.trim()}
+              onPress={() => {
+                const p = Number(portText.trim());
+                if (!Number.isInteger(p) || p < 1 || p > 65535) {
+                  toast.error(t("quick.invalidPort"));
+                  return;
+                }
+                const cleanP = normalizeLocalPath(pathText);
+                const matchedSvc = visibleDetected.find((item) => item.service.port === p)?.service;
+                void handleSmartExternalBrowser({
+                  port: p,
+                  path: cleanP,
+                  label: matchedSvc?.label,
+                  bindScope: matchedSvc ? getBindScope(matchedSvc) : undefined,
+                  loadingKey: "quick",
+                  localOnly: isLocalDirectSelected,
+                });
+              }}
+              colors={colors}
+            />
           </View>
         </View>
 
         {/* Detected services */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>{t("detected.title")}</Text>
+          <View style={styles.row}>
+            <Text style={styles.sectionTitle}>{t("detected.title")}</Text>
+            <View style={styles.badge}>
+              <Text
+                style={{
+                  color: colors.foregroundMuted,
+                  fontSize: 10,
+                  fontWeight: "700",
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {visibleDetected.length}
+              </Text>
+            </View>
+          </View>
           {visibleDetected.length === 0 ? (
-            <Text style={styles.muted}>{t("detected.empty")}</Text>
+            <View style={{ alignItems: "center", justifyContent: "center", paddingVertical: 22, gap: 6 }}>
+              <Icon name="Waypoints" size={24} color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>
+                {t("detected.empty")}
+              </Text>
+              <Text style={[styles.muted, { textAlign: "center", maxWidth: 360 }]}>
+                {t("detected.emptyHint")}
+              </Text>
+            </View>
           ) : (
             <View style={{ gap: 8 }}>
               {visibleDetected.map(({ service, hostRefId, hostKey, hostLabel, serverId, inWorkspace, isLocalDirect }) => {
                 const existingFwd = isLocalDirect
                   ? undefined
                   : activeForwards.find(
-                      (f) => f.remotePort === service.port && f.enabled && (!hostRefId || f.hostRefId === hostRefId),
+                      (f) => f.remotePort === service.port && f.enabled && Boolean(hostRefId) && f.hostRefId === hostRefId,
                     );
-                const localDirectUrl = `http://127.0.0.1:${service.port}${normalizeLocalPath(service.defaultPath)}`;
+                const cleanDefaultPath = normalizeLocalPath(service.defaultPath);
+                const showSubpath = cleanDefaultPath !== "/";
+                const localDirectUrl = `http://127.0.0.1:${service.port}${cleanDefaultPath}`;
                 const rowKey = `${hostRefId || hostLabel}:${service.port}`;
                 const rowOpenKey = `${hostKey}:${service.port}`;
                 const bindScope = getBindScope(service);
@@ -1864,9 +1973,9 @@ export function PortalPortsView({
                   tailscaleIp: hostTailscaleIp,
                   bindScope,
                   port: service.port,
-                  path: service.defaultPath,
+                  path: cleanDefaultPath,
                 });
-                const builtinTarget = computeBuiltinWebTarget(service.port, service.defaultPath, {
+                const builtinTarget = computeBuiltinWebTarget(service.port, cleanDefaultPath, {
                   serverId,
                   cwd: service.cwd,
                   workspaceId: service.workspaceId,
@@ -1886,8 +1995,22 @@ export function PortalPortsView({
                   existingFwd?.status === "active"
                     ? colors.statusSuccess
                     : service.httpStatus && service.httpStatus < 400
-                      ? colors.accent
-                      : colors.foregroundMuted;
+                      ? colors.statusSuccess
+                      : service.httpStatus && service.httpStatus >= 400
+                        ? colors.statusWarning
+                        : colors.accent;
+                const openRowPreview = () => {
+                  if (onOpenWebBeside) {
+                    onOpenWebBeside(service.port, cleanDefaultPath, service.label);
+                  } else {
+                    openInEnhancedWeb(service.port, cleanDefaultPath, service.label);
+                  }
+                };
+                const metaParts: string[] = [service.processName];
+                if (showSubpath) metaParts.push(cleanDefaultPath);
+                if (service.pageTitle && service.pageTitle !== service.label) {
+                  metaParts.push(`"${service.pageTitle}"`);
+                }
 
                 return (
                   <View
@@ -1915,20 +2038,50 @@ export function PortalPortsView({
                         gap: 8,
                       }}
                     >
-                      <View style={{ flex: 1, minWidth: 180, gap: 3 }}>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={openRowPreview}
+                        style={(pressState) => {
+                          const { pressed, hovered } = pressState as { pressed: boolean; hovered?: boolean };
+                          return {
+                            flex: 1,
+                            minWidth: 180,
+                            gap: 4,
+                            paddingVertical: 2,
+                            paddingHorizontal: 4,
+                            marginVertical: -2,
+                            marginHorizontal: -4,
+                            borderRadius: 6,
+                            backgroundColor: hovered ? colors.surface1 : "transparent",
+                            opacity: pressed ? 0.78 : 1,
+                            ...({ cursor: "pointer" } as ViewStyle),
+                          };
+                        }}
+                      >
                         <View style={styles.row}>
                           <View
                             style={{
                               width: 7,
                               height: 7,
-                              borderRadius: 4,
+                              borderRadius: 3.5,
                               backgroundColor: statusDotColor,
                             }}
                           />
-                          <Text style={{ color: colors.accent, fontWeight: "700", fontSize: 13 }}>
+                          <Text
+                            style={{
+                              color: colors.accent,
+                              fontWeight: "700",
+                              fontSize: 13,
+                              fontFamily: "monospace",
+                              fontVariant: ["tabular-nums"],
+                            }}
+                          >
                             :{service.port}
                           </Text>
-                          <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 13 }}>
+                          <Text
+                            numberOfLines={1}
+                            style={{ color: colors.foreground, fontWeight: "600", fontSize: 13, flexShrink: 1 }}
+                          >
                             {service.label}
                           </Text>
                           {protoText ? (
@@ -1938,9 +2091,12 @@ export function PortalPortsView({
                                   color:
                                     service.httpStatus && service.httpStatus < 400
                                       ? colors.statusSuccess
-                                      : colors.foregroundMuted,
+                                      : service.httpStatus && service.httpStatus >= 400
+                                        ? colors.statusWarning
+                                        : colors.foregroundMuted,
                                   fontSize: 10,
                                   fontWeight: "600",
+                                  fontVariant: ["tabular-nums"],
                                 }}
                               >
                                 {protoText}
@@ -1976,64 +2132,19 @@ export function PortalPortsView({
                             </View>
                           ) : null}
                         </View>
-                        <Text style={styles.muted}>
-                          {service.processName} · {service.defaultPath}
-                          {isLocalHostView && !isLocalDirect ? ` · ${hostLabel}` : ""}
-                          {service.pageTitle && service.pageTitle !== service.label
-                            ? ` · "${service.pageTitle}"`
-                            : ""}
+                        <Text numberOfLines={1} style={styles.muted}>
+                          {metaParts.join(" · ")}
                         </Text>
-                        {existingFwd?.copyUrl && activeLinkHref ? (
-                          <View style={styles.row}>
-                            <Text style={styles.muted}>{t("detected.forwardedPrefix")}:</Text>
-                            <ExternalLink
-                              href={activeLinkHref}
-                              accessibilityLabel={existingFwd.copyUrl}
-                              onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
-                            >
-                              <Text selectable style={{ color: colors.accent, fontSize: 11, textDecorationLine: "underline" }}>
-                                {existingFwd.copyUrl}
-                              </Text>
-                            </ExternalLink>
-                            {renderTelemetry(existingFwd) ? (
-                              <Text style={styles.muted}>({renderTelemetry(existingFwd)})</Text>
-                            ) : null}
-                          </View>
-                        ) : isLocalDirect ? (
-                          <ExternalLink
-                            href={localDirectUrl}
-                            accessibilityLabel={localDirectUrl}
-                            onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
-                          >
-                            <Text selectable style={{ color: colors.accent, fontSize: 11, textDecorationLine: "underline" }}>
-                              {localDirectUrl}
-                            </Text>
-                          </ExternalLink>
-                        ) : null}
-                      </View>
+                      </Pressable>
 
                       <View style={styles.row}>
-                        {onOpenWebBeside ? (
-                          <ActionButton
-                            label={t("row.previewSplit")}
-                            primary
-                            subtle
-                            onPress={() =>
-                              onOpenWebBeside(service.port, service.defaultPath, service.label)
-                            }
-                            colors={colors}
-                          />
-                        ) : (
-                          <ActionButton
-                            label={t("row.preview")}
-                            primary
-                            subtle
-                            onPress={() =>
-                              openInEnhancedWeb(service.port, service.defaultPath, service.label)
-                            }
-                            colors={colors}
-                          />
-                        )}
+                        <ActionButton
+                          label={onOpenWebBeside ? t("row.previewSplit") : t("row.preview")}
+                          soft
+                          subtle
+                          onPress={openRowPreview}
+                          colors={colors}
+                        />
                         <ActionButton
                           label={t("row.externalBrowser")}
                           subtle
@@ -2042,7 +2153,7 @@ export function PortalPortsView({
                           onPress={() =>
                             void handleSmartExternalBrowser({
                               port: service.port,
-                              path: service.defaultPath,
+                              path: cleanDefaultPath,
                               label: service.label,
                               bindScope,
                               hostRefId: isLocalDirect ? LOCAL_HOST_SELECTOR : hostRefId || undefined,
@@ -2081,6 +2192,80 @@ export function PortalPortsView({
                         </Pressable>
                       </View>
                     </View>
+
+                    {existingFwd?.copyUrl && activeLinkHref ? (
+                      <View
+                        style={[
+                          styles.row,
+                          {
+                            alignSelf: "flex-start",
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                            borderRadius: 6,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            backgroundColor: colors.surface1,
+                          },
+                        ]}
+                      >
+                        <Text style={styles.muted}>{t("detected.forwardedPrefix")}</Text>
+                        <ExternalLink
+                          href={activeLinkHref}
+                          accessibilityLabel={existingFwd.copyUrl}
+                          onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
+                        >
+                          <Text
+                            selectable
+                            style={{
+                              color: colors.accent,
+                              fontSize: 11,
+                              fontFamily: "monospace",
+                              textDecorationLine: "underline",
+                            }}
+                          >
+                            {existingFwd.copyUrl}
+                          </Text>
+                        </ExternalLink>
+                        {renderTelemetry(existingFwd) ? (
+                          <Text style={[styles.muted, { fontVariant: ["tabular-nums"] }]}>
+                            {renderTelemetry(existingFwd)}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : isLocalDirect ? (
+                      <View
+                        style={[
+                          styles.row,
+                          {
+                            alignSelf: "flex-start",
+                            paddingHorizontal: 8,
+                            paddingVertical: 3,
+                            borderRadius: 6,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            backgroundColor: colors.surface1,
+                          },
+                        ]}
+                      >
+                        <ExternalLink
+                          href={localDirectUrl}
+                          accessibilityLabel={localDirectUrl}
+                          onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
+                        >
+                          <Text
+                            selectable
+                            style={{
+                              color: colors.accent,
+                              fontSize: 11,
+                              fontFamily: "monospace",
+                              textDecorationLine: "underline",
+                            }}
+                          >
+                            {localDirectUrl}
+                          </Text>
+                        </ExternalLink>
+                      </View>
+                    ) : null}
 
                     {isMenuExpanded ? (
                       <View
@@ -2204,7 +2389,23 @@ export function PortalPortsView({
         {/* Active / saved forwards (only when a local forwarding daemon is present) */}
         {canForwardExternally && activeForwards.length > 0 ? (
           <View style={styles.card}>
-            <Text style={styles.sectionTitle}>{t("forwards.title")}</Text>
+            <View style={styles.row}>
+              <Text style={styles.sectionTitle}>
+                {isLocalHostView ? t("forwards.localHubTitle") : t("forwards.title")}
+              </Text>
+              <View style={styles.badge}>
+                <Text
+                  style={{
+                    color: colors.foregroundMuted,
+                    fontSize: 10,
+                    fontWeight: "700",
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {activeForwards.length}
+                </Text>
+              </View>
+            </View>
             <View style={{ gap: 8 }}>
               {activeForwards.map((fwd) => {
                 const telemetry = renderTelemetry(fwd);
@@ -2224,13 +2425,40 @@ export function PortalPortsView({
                       borderRadius: 8,
                       padding: 10,
                       backgroundColor: colors.surface0,
-                      gap: 6,
+                      gap: 7,
                     }}
                   >
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", flexWrap: "wrap", gap: 6 }}>
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
                       <View style={styles.row}>
+                        <View
+                          style={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: 3.5,
+                            backgroundColor:
+                              fwd.status === "active"
+                                ? colors.statusSuccess
+                                : fwd.status === "error"
+                                  ? colors.statusDanger
+                                  : colors.foregroundMuted,
+                          }}
+                        />
                         <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 13 }}>
-                          {fwd.name} · {fwd.hostLabel} :{fwd.remotePort}
+                          {fwd.name}
+                        </Text>
+                        <Text style={[styles.muted, { fontWeight: "600" }]}>
+                          {fwd.hostLabel}
+                        </Text>
+                        <Text
+                          style={{
+                            color: colors.accent,
+                            fontSize: 12,
+                            fontWeight: "700",
+                            fontFamily: "monospace",
+                            fontVariant: ["tabular-nums"],
+                          }}
+                        >
+                          :{fwd.remotePort}
                           {fwd.actualLocalPort ? ` → :${fwd.actualLocalPort}` : ""}
                         </Text>
                         <View style={styles.badge}>
@@ -2261,17 +2489,44 @@ export function PortalPortsView({
                       </Text>
                     </View>
                     {fwd.copyUrl && fwdLinkHref ? (
-                      <ExternalLink
-                        href={fwdLinkHref}
-                        accessibilityLabel={fwd.copyUrl}
-                        onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
+                      <View
+                        style={[
+                          styles.row,
+                          {
+                            alignSelf: "flex-start",
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                            borderRadius: 6,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            backgroundColor: colors.surface1,
+                          },
+                        ]}
                       >
-                        <Text selectable style={{ color: colors.accent, fontSize: 12, textDecorationLine: "underline" }}>
-                          {fwd.copyUrl}
-                        </Text>
-                      </ExternalLink>
+                        <ExternalLink
+                          href={fwdLinkHref}
+                          accessibilityLabel={fwd.copyUrl}
+                          onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
+                        >
+                          <Text
+                            selectable
+                            style={{
+                              color: colors.accent,
+                              fontSize: 11,
+                              fontFamily: "monospace",
+                              textDecorationLine: "underline",
+                            }}
+                          >
+                            {fwd.copyUrl}
+                          </Text>
+                        </ExternalLink>
+                        {telemetry ? (
+                          <Text style={[styles.muted, { fontVariant: ["tabular-nums"] }]}>{telemetry}</Text>
+                        ) : null}
+                      </View>
+                    ) : telemetry ? (
+                      <Text style={[styles.muted, { fontVariant: ["tabular-nums"] }]}>{telemetry}</Text>
                     ) : null}
-                    {telemetry ? <Text style={styles.muted}>{telemetry}</Text> : null}
                     {fwd.fault ? (
                       <Text style={{ color: colors.statusDanger, fontSize: 11 }}>
                         {faultMessage(fwd.fault.code, fwd.fault.message)}
@@ -2281,7 +2536,7 @@ export function PortalPortsView({
                       {builtinTarget ? (
                         <ActionButton
                           label={t("forwards.openInApp")}
-                          primary
+                          soft
                           subtle
                           onPress={() => handleOpenBuiltinTarget(builtinTarget)}
                           colors={colors}
@@ -2290,7 +2545,7 @@ export function PortalPortsView({
                       {fwd.openUrl ? (
                         <ActionButton
                           label={t("forwards.open")}
-                          primary={!builtinTarget}
+                          soft={!builtinTarget}
                           subtle
                           onPress={() => void handleOpenExternal(fwd.openUrl!, { showUrlToast: true })}
                           colors={colors}
@@ -2298,7 +2553,7 @@ export function PortalPortsView({
                       ) : (
                         <ActionButton
                           label={t("forwards.open")}
-                          primary={!builtinTarget}
+                          soft={!builtinTarget}
                           subtle
                           loading={openingKey === fwdOpenKey}
                           loadingLabel={t("quick.opening")}
@@ -2390,6 +2645,83 @@ export function PortalPortsView({
           </View>
         ) : null}
 
+        {/* Reverse 1-click install bar for connected online hosts without Portal (below services & forwards) */}
+        {showUnconfiguredPeersCard ? (
+          <View style={[styles.card, { borderColor: peerInstallError ? colors.statusDanger : colors.border }]}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text style={styles.sectionTitle}>{t("oneClick.unconfiguredTitle")}</Text>
+                <Text style={styles.muted}>{t("oneClick.unconfiguredHint")}</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("oneClick.dismiss")}
+                onPress={() => {
+                  if (visibleMissingPeers.length > 0) {
+                    setDismissedPeerIds((prev) =>
+                      Array.from(new Set([...prev, ...visibleMissingPeers.map((p) => p.serverId)])),
+                    );
+                  } else {
+                    setPeerInstallError(null);
+                    setPeerInstallLogs([]);
+                    setShowPeerInstallLogs(false);
+                  }
+                }}
+                style={(pressState) => {
+                  const { pressed, hovered } = pressState as { pressed: boolean; hovered?: boolean };
+                  return {
+                    padding: 4,
+                    borderRadius: 6,
+                    borderWidth: 1,
+                    borderColor: hovered ? colors.border : "transparent",
+                    backgroundColor: hovered ? colors.surface2 : "transparent",
+                    opacity: pressed ? 0.7 : 1,
+                    ...({ cursor: "pointer" } as ViewStyle),
+                  };
+                }}
+              >
+                <Icon name="X" size={14} color={colors.foregroundMuted} />
+              </Pressable>
+            </View>
+            {visibleMissingPeers.length > 0 ? (
+              <View style={styles.row}>
+                {visibleMissingPeers.map((peer) => {
+                  const isInstalling = peerInstallState?.serverId === peer.serverId;
+                  const stageLabel = isInstalling
+                    ? peerInstallState.stage === "bundling"
+                      ? t("oneClick.stageBundling")
+                      : peerInstallState.stage === "connecting"
+                        ? t("oneClick.stageConnecting").replace("{host}", peer.label)
+                        : peerInstallState.stage === "transferring"
+                          ? t("oneClick.stageTransferring").replace("{host}", peer.label)
+                          : t("oneClick.stageActivating").replace("{host}", peer.label)
+                    : undefined;
+                  return (
+                    <ActionButton
+                      key={peer.serverId}
+                      label={t("oneClick.installToPeer").replace("{host}", peer.label)}
+                      loading={isInstalling}
+                      loadingLabel={stageLabel}
+                      disabled={Boolean(peerInstallState)}
+                      soft
+                      subtle
+                      onPress={() => void handleInstallToUnconfiguredPeer(peer)}
+                      colors={colors}
+                    />
+                  );
+                })}
+              </View>
+            ) : null}
+            <InstallLogViewer
+              colors={colors}
+              logs={peerInstallLogs}
+              error={peerInstallError}
+              expanded={showPeerInstallLogs}
+              onToggleExpanded={() => setShowPeerInstallLogs((v) => !v)}
+            />
+          </View>
+        ) : null}
+
         {/* Collapsible ignored ports */}
         {ignoredDetected.length > 0 ? (
           <View style={styles.card}>
@@ -2437,6 +2769,7 @@ export function PortalPortsView({
 export function PortalScreen(props: PluginScreenProps) {
   return (
     <PortalPortsView
+      key={props.host.id}
       theme={props.theme}
       host={props.host}
       layout={props.layout}

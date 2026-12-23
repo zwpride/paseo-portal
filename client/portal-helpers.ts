@@ -1,7 +1,7 @@
-import type { DetectedPortService } from "../shared/types.js";
+import type { DetectedPortService, ForwardEntryState } from "../shared/types.js";
 
 export const LOCAL_HOST_SELECTOR = "__local__";
-export const MAC_INSTALL_CMD = "paseo plugin install git:zwpride/paseo-portal";
+export const MAC_INSTALL_CMD = "paseo plugin add git:zwpride/paseo-portal";
 export const OFFLINE_BUNDLE_VERSION = "0.4.0";
 
 export function buildLocalOfflineBundleFilename(version = OFFLINE_BUNDLE_VERSION): string {
@@ -118,16 +118,52 @@ function collectKnownWorkspaceIds(
   return ids;
 }
 
-export function resolveLocalHostSelection(input: {
+export function resolveLocalHostSelection(_input: {
   readonly currentSelection: string;
   readonly pairedHosts: readonly { readonly id: string }[];
 }): string {
-  const { currentSelection, pairedHosts } = input;
-  if (currentSelection === LOCAL_HOST_SELECTOR) return LOCAL_HOST_SELECTOR;
-  if (currentSelection && pairedHosts.some((h) => h.id === currentSelection)) {
-    return currentSelection;
+  return LOCAL_HOST_SELECTOR;
+}
+
+export function filterForwardsForHostView(input: {
+  readonly isLocalHostView: boolean;
+  readonly currentRemotePairedHostId: string | null;
+  readonly forwards: readonly ForwardEntryState[];
+}): ForwardEntryState[] {
+  if (input.isLocalHostView) {
+    return input.forwards.slice();
   }
-  return pairedHosts[0]?.id ?? LOCAL_HOST_SELECTOR;
+  if (!input.currentRemotePairedHostId) {
+    return [];
+  }
+  return input.forwards.filter((f) => f.hostRefId === input.currentRemotePairedHostId);
+}
+
+function normalizeHostLabelForMatch(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/\.local\.?$/i, "")
+    .replace(/['’`]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, "");
+}
+
+export function isPeerRunningLocalController(input: {
+  readonly peer: { readonly serverId: string; readonly label: string };
+  readonly localCtrlState: { readonly paseoServerId?: string | null; readonly hostLabel: string } | null;
+}): boolean {
+  const { peer, localCtrlState } = input;
+  if (!localCtrlState) return false;
+  if (
+    localCtrlState.paseoServerId &&
+    peer.serverId &&
+    localCtrlState.paseoServerId === peer.serverId
+  ) {
+    return true;
+  }
+  const peerNorm = normalizeHostLabelForMatch(peer.label);
+  const ctrlNorm = normalizeHostLabelForMatch(localCtrlState.hostLabel);
+  return Boolean(peerNorm && ctrlNorm && peerNorm === ctrlNorm);
 }
 
 export function resolveBuiltinWebTarget(
@@ -226,11 +262,7 @@ export function buildDetectedItems(input: {
   const items: DetectedItemView[] = [];
 
   if (input.isLocalHostView) {
-    const showLocalDirect =
-      input.selectedHostRefId === LOCAL_HOST_SELECTOR ||
-      (input.pairedHosts.length === 0 && Boolean(input.hostState));
-
-    if (showLocalDirect && input.hostState) {
+    if (input.hostState) {
       for (const svc of input.hostState.detectedPorts) {
         items.push({
           service: svc,
@@ -242,30 +274,13 @@ export function buildDetectedItems(input: {
           isLocalDirect: true,
         });
       }
-    } else {
-      for (const h of input.pairedHosts) {
-        if (input.selectedHostRefId && h.id !== input.selectedHostRefId) {
-          continue;
-        }
-        for (const svc of h.detectedPorts ?? []) {
-          items.push({
-            service: svc,
-            hostRefId: h.id,
-            hostKey: h.hostId,
-            hostLabel: h.label,
-            serverId: h.paseoServerId ?? null,
-            inWorkspace: matchWorkspaceCwd(svc.cwd, input.filterWorkspaceCwd),
-            isLocalDirect: false,
-          });
-        }
-      }
     }
   } else if (input.hostState) {
     const match = input.pairedHosts.find((h) => h.hostId === input.hostState!.hostId);
     for (const svc of input.hostState.detectedPorts) {
       items.push({
         service: svc,
-        hostRefId: match?.id ?? input.selectedHostRefId,
+        hostRefId: match?.id ?? "",
         hostKey: input.hostState.hostId,
         hostLabel: input.hostState.hostLabel,
         serverId: input.currentHostId,

@@ -1,8 +1,21 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  chmodSync,
+  writeFileSync,
+} from "node:fs";
 import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
 import { build, type Plugin } from "esbuild";
 
 const root = resolve(import.meta.dirname, "..");
@@ -40,7 +53,89 @@ function createSelfBundleServerPlugin(): Plugin {
   };
 }
 
-export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteLength: number }> {
+function normalizeTree(dir: string): void {
+  const epoch = new Date(0);
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+  for (const entry of entries) {
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      normalizeTree(fullPath);
+      chmodSync(fullPath, 0o755);
+      utimesSync(fullPath, epoch, epoch);
+    } else if (entry.isFile()) {
+      chmodSync(fullPath, 0o644);
+      utimesSync(fullPath, epoch, epoch);
+    }
+  }
+  chmodSync(dir, 0o755);
+  utimesSync(dir, epoch, epoch);
+}
+
+function stripManifestMedia(manifest: Record<string, unknown>): Record<string, unknown> {
+  const { build: _omitBuild, media: _omitMedia, translations, ...rest } = manifest;
+  if (translations && typeof translations === "object" && !Array.isArray(translations)) {
+    const cleanTranslations: Record<string, unknown> = {};
+    for (const [locale, entry] of Object.entries(translations as Record<string, unknown>)) {
+      if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        const { media: _omitLocaleMedia, ...cleanEntry } = entry as Record<string, unknown>;
+        cleanTranslations[locale] = cleanEntry;
+      } else {
+        cleanTranslations[locale] = entry;
+      }
+    }
+    return { ...rest, translations: cleanTranslations };
+  }
+  return rest;
+}
+
+function createDeterministicTarGz(stagingDir: string, outPath: string): void {
+  normalizeTree(stagingDir);
+  const tarDir = mkdtempSync(join(tmpdir(), "paseo-portal-tar-"));
+  const tarPath = join(tarDir, "bundle.tar");
+  try {
+    const env = { ...process.env, COPYFILE_DISABLE: "1", TZ: "UTC", LC_ALL: "C" };
+    try {
+      execFileSync(
+        "tar",
+        [
+          "--format=ustar",
+          "--sort=name",
+          "--mtime=UTC 1970-01-01",
+          "--owner=0",
+          "--group=0",
+          "--numeric-owner",
+          "-cf",
+          tarPath,
+          "-C",
+          stagingDir,
+          ".",
+        ],
+        { env, stdio: "pipe" },
+      );
+    } catch {
+      execFileSync("tar", ["-cf", tarPath, "-C", stagingDir, "."], { env });
+    }
+    const gz = gzipSync(readFileSync(tarPath), { level: 9 });
+    // Zero gzip mtime (bytes 4..7) and normalize OS byte (byte 9) for reproducible archives.
+    if (gz.length >= 10) {
+      gz[4] = 0;
+      gz[5] = 0;
+      gz[6] = 0;
+      gz[7] = 0;
+      gz[9] = 0xff;
+    }
+    mkdirSync(dirname(outPath), { recursive: true });
+    writeFileSync(outPath, gz);
+  } finally {
+    rmSync(tarDir, { recursive: true, force: true });
+  }
+}
+
+export async function buildSelfInstallBundle(options?: {
+  outPath?: string;
+}): Promise<{ outPath: string; byteLength: number }> {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
     name: string;
     version: string;
@@ -53,14 +148,15 @@ export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteL
 
   const stagingDir = mkdtempSync(join(tmpdir(), "paseo-portal-self-"));
   const assetsDir = join(root, "assets");
-  const outPath = join(assetsDir, "self-install.tar.gz");
+  const outPath = options?.outPath ?? join(assetsDir, "self-install.tar.gz");
 
   try {
     mkdirSync(join(stagingDir, "assets"), { recursive: true });
 
     // Pre-bundled dependencies eliminate npm/git/internet requirements on target hosts.
-    // Omit `build` completely because Paseo's PluginManifestSchema rejects an empty array (`min(1)`).
-    const { build: _omitBuild, ...selfBundleManifest } = manifest;
+    // Omit `build` (Paseo's PluginManifestSchema rejects `[]` via `min(1)`) and `media`
+    // (screenshots are not included inside the self-install archive).
+    const selfBundleManifest = stripManifestMedia(manifest);
     writeFileSync(
       join(stagingDir, "paseo-plugin.json"),
       JSON.stringify(selfBundleManifest, null, 2) + "\n",
@@ -88,8 +184,8 @@ export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteL
         format: "esm",
         platform: "neutral",
         target: "es2020",
-        minifyWhitespace: true,
-        minifySyntax: true,
+        minifyWhitespace: false,
+        minifySyntax: false,
         keepNames: true,
         write: false,
         logLevel: "silent",
@@ -109,8 +205,8 @@ export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteL
         format: "esm",
         platform: "node",
         target: "node20",
-        minifyWhitespace: true,
-        minifySyntax: true,
+        minifyWhitespace: false,
+        minifySyntax: false,
         keepNames: true,
         write: false,
         logLevel: "silent",
@@ -138,10 +234,7 @@ export async function buildSelfInstallBundle(): Promise<{ outPath: string; byteL
       }
     }
 
-    mkdirSync(assetsDir, { recursive: true });
-    execFileSync("tar", ["-czf", outPath, "-C", stagingDir, "."], {
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-    });
+    createDeterministicTarGz(stagingDir, outPath);
     const byteLength = statSync(outPath).size;
     return { outPath, byteLength };
   } finally {

@@ -1,18 +1,44 @@
 # Paseo Portal
 
-Single-install Enhanced Paseo Web Viewer and VS Code-style `PORTS` panel for Paseo (`>=0.22.0`). Install once on your remote host to discover listening services and open live dashboards directly inside Paseo Web (`app.paseo.sh`), Desktop, and Mobile — no Mac plugin install, pairing code, or public port required.
+Paseo Portal adds a VS Code-style Ports panel and an enhanced in-app web viewer to Paseo. Install it on a remote host once to discover listening loopback web services and preview them inside Paseo Web, Desktop, and Mobile without opening public ports or configuring SSH tunnels manually.
 
-## Highlights (v1.3.0)
+Each host view shows only the ports detected on that host, keeping multiple connected machines isolated under Paseo's native host selector.
 
-- **Bidirectional 1-click peer host install (`Mac ↔ Linux`)**: Pre-bundled zero-`node_modules` `assets/self-install.tar.gz` deployed directly over Paseo's native `terminals` API via `portal.self.bundle` — no `npm`, `git`, or internet required on the target host.
-- **Interactive showcase suite (`npm run showcase:start`)**: 3 ready-to-preview apps on `127.0.0.1:18081-18083` (LLM SSE streaming playground, 60FPS particle gravity canvas, WebSocket RTT oscilloscope & multi-page topology demo).
+## How it works
 
-- **Single-install UX with Mode Status Pill**: Works out of the box from a single installation on the remote host across Paseo Web, Desktop, and Mobile, with a quiet clickable pill (`In-App Preview Mode` / `Local Forwarding Ready`) displaying host, local controller, transport, and Tailscale details.
-- **Workspace Header Popover, Per-Port Tabs & Chat Footer**: Grouped `Ports` popover (`Current workspace` / `Other running services`), independent per-port split preview tabs, and a lightweight chat footer bar for newly detected services.
-- **Smart `↗ Browser` & Tailscale Direct**: Always-visible external browser action probes local forwarding (`18765-18774`), highlights a **Tailscale Direct** link for network-bound (`0.0.0.0`) services when available, or opens a 2-step GUI Mac install guide with live auto-detection.
-- **Low-density VS Code / Linear rows**: Clean service rows with status dot, compact badges (`HTTP`, `Workspace`, `0.0.0.0`), and 3 controls (**Split Preview / Preview**, **`↗ Browser`**, inline expandable **`⋯`** menu).
-- **Enhanced Paseo Web Viewer**: Multi-port tabs, Back/Forward/Reload, editable `:port` + `/path` bar, live HTTP status/latency/`SSE`/`WS` badges, viewport presets (`Auto` / `1280` / `390`), and a collapsible `Console` / `Network` DevTools drawer with 1-click **Copy diagnostics** to paste straight into Agent chat.
-- **Full RPC Virtual Browser Bridge**: Server-side loopback HTML/CSS/JS/image/ES-module bundler paired with live `portal.web.*` RPC proxies for `fetch`, `XMLHttpRequest`, unbuffered SSE (`EventSource`), bidirectional text/binary `WebSocket` (with subprotocol negotiation), SPA navigation, and runtime error capture.
-- **Split-panel workspace integration**: Dedicated `portal-web` split panel opened side-by-side next to the Agent conversation via the Composer Pill, `Ports` panel, or `/ports <port> [path]`.
-- **Optional 4-transport local forwarding**: Full E2EE local binding (`Direct/Tailscale`, `SSH`, `Paseo Relay`, `Paseo RPC`), same-port preference, and `private`/`lan` sharing when running locally.
-- **Clean-room Apache-2.0**: Independent implementation (`Copyright 2026 zwpride`; see `LICENSE` and `NOTICE`).
+Portal supports two operating modes that share the same port list and preview interface:
+
+- **In-app preview via RPC Virtual Browser Bridge**: The remote plugin fetches HTML, CSS, JavaScript, ES modules, and images from local loopback addresses (`127.0.0.1` or `::1`), inlines static assets for Paseo's sandboxed viewer frame, and proxies `fetch`, `XMLHttpRequest`, Server-Sent Events (`EventSource`), and bidirectional text or binary `WebSocket` traffic (including subprotocol negotiation) over the existing Paseo RPC connection.
+- **Optional local port forwarding**: When Portal is also running on your local computer, the remote panel detects the local controller on `127.0.0.1:18765-18774` and unlocks external browser opening with end-to-end encrypted forwarding. The local controller selects across four transports (`direct`, `ssh`, `relay`, and `paseo-rpc`), prefers matching local port numbers, and supports `private` or `lan` visibility.
+
+## Requirements and setup
+
+- Paseo `>= 0.22.0` with plugin runtime enabled on the host running your web services.
+- Node.js `>= 22` on macOS or Linux.
+- `npm` on the daemon `PATH` when installing from Git so Paseo can run the dependency step defined in `paseo-plugin.json`.
+- For external browser forwarding, install Portal on the local machine as well. Single-host in-app preview works without a local installation.
+
+After enabling Portal in **Settings -> Plugins**, open the **Portal** sidebar view or a workspace **Ports** popover to inspect detected services. Use the composer port pill or `/ports <port> [path]` to open a service side-by-side beside an agent conversation.
+
+## Capabilities and settings
+
+- **Service discovery**: Scans listening ports, normalizes process labels, associates services with matching workspace directories, and probes HTTP status codes and `<title>` metadata.
+- **Multi-port enhanced web viewer**: Provides per-port tabs, back, forward, reload, an editable `:port` and `/path` bar, live HTTP status, latency, `SSE`, and `WS` badges, viewport presets (`Auto`, `1280`, `390`), and a collapsible `Console` and `Network` drawer with one-click diagnostics copy.
+- **Workspace surfaces**: Adds a workspace header `Ports` popover grouped by current workspace and other running services, independent `portal-web` split preview tabs, a lightweight chat footer notice for newly detected workspace services, and agent preview registration tools (`portal_register_preview`, `portal_unregister_preview`).
+- **Host mode indicator**: Shows one of three states depending on the active host: local direct host view, remote host with local forwarding ready, or remote host in-app preview mode.
+- **Settings**: Configures `relayEndpoint`, `relayUseTls`, `requireLocalAuth` (on by default), `defaultAutoOpen`, `autoForwardNewPorts` (off by default), and `notifyOnNewPort` (on by default).
+
+## Data access and security boundaries
+
+- **Loopback-only upstream by default**: The in-app viewer and forwarding node target `127.0.0.1` and `::1` only, and refuse Portal's internal control ports.
+- **Local ingress verification**: Local forwarding endpoints enforce `Host` header validation (DNS rebinding protection), `Origin` and `Sec-Fetch-Site` checks, and `HttpOnly` session cookie authentication (`SameSite=Lax`) bootstrapped via a one-time token path. Connections using `lan` visibility always enforce session authentication even when loopback auth is turned off.
+- **Workspace metadata**: Each host publishes a discovery record under the `portal/auto-discovery` workspace metadata key containing its host label, direct endpoints, relay route identifier, pairing token, and detected service summaries so connected Paseo hosts can coordinate local forwarding. Preview registrations from agents are stored under `portal/previews`.
+- **Peer host deployment**: Portal includes an optional user-confirmed action to install Portal on another connected host over Paseo's native `terminals` API. It transfers the pre-bundled, human-readable `assets/self-install.tar.gz` archive built from the same repository source (with no runtime download from external registries) and runs only after explicit confirmation in the UI.
+- **Local storage**: Configuration, keys, pairing records, and port attribute rules are stored locally under `${PASEO_HOME:-$HOME/.paseo}/portal`.
+
+## Known limits
+
+- The in-app viewer works best with web apps that use relative URLs for assets, API calls, redirects, SSE streams, and WebSockets; apps that hardcode absolute `http://127.0.0.1:<port>` origins or require full top-level browser cookies should use local port forwarding and an external browser.
+- Inline asset bundling enforces size caps (`2 MB` HTML, `2.5 MB` total inline budget, `3 MB` proxied fetch body, `8 MB` decompressed body) to keep RPC messages bounded.
+- Windows hosts are not currently supported by the POSIX terminal peer installer script.
+- Network-bound (`0.0.0.0`) Tailscale direct links appear only when a local Tailscale address is detected on the remote host and the service explicitly binds outside loopback.

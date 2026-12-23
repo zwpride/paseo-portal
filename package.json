@@ -1,7 +1,7 @@
 {
   "name": "paseo-portal",
   "version": "0.4.0",
-  "description": "Single-install Enhanced Paseo Web Viewer & VS Code-style Ports panel: RPC HTTP/SSE/WebSocket bridge, Console/Network DevTools, split preview next to Agent chat, plus optional local port forwarding.",
+  "description": "Enhanced in-app web viewer and VS Code-style Ports panel for Paseo with live HTTP, SSE, and WebSocket preview, DevTools diagnostics, and optional E2EE local port forwarding.",
   "files": [
     "paseo-plugin.json",
     "index.client.tsx",

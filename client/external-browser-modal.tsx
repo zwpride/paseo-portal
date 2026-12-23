@@ -106,6 +106,8 @@ export interface ConnectionModeModalProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly connected: boolean;
+  readonly isLocalSelf?: boolean;
+  readonly connectedRemoteCount?: number;
   readonly hostLabel: string;
   readonly currentHostId?: string;
   readonly localLabel?: string | null;
@@ -1117,6 +1119,8 @@ export function ConnectionModeModal({
   open,
   onOpenChange,
   connected,
+  isLocalSelf,
+  connectedRemoteCount,
   hostLabel,
   currentHostId,
   localLabel,
@@ -1127,24 +1131,36 @@ export function ConnectionModeModal({
 }: ConnectionModeModalProps): JSX.Element {
   const { t } = useTranslation(messages);
   const colors = theme.colors;
+  const showLocalSelf = Boolean(isLocalSelf);
+  const isConnectedOrLocal = showLocalSelf || connected;
 
   useLocalControllerAutoPoll({
-    active: open && !connected && Boolean(onDetectedLocalController),
+    active: open && !isConnectedOrLocal && Boolean(onDetectedLocalController),
     onDetected: onDetectedLocalController,
   });
 
   const cleanTailscaleIp = tailscaleIp?.trim() || null;
+  const modalTitle = showLocalSelf
+    ? t("modeModal.titleLocal")
+    : connected
+      ? t("modeModal.titleConnected")
+      : t("modeModal.titlePreview");
+  const modalDesc = showLocalSelf
+    ? t("modeModal.descLocal")
+    : connected
+      ? t("modeModal.descConnected")
+      : t("modeModal.descPreview");
 
   return (
     <Modal
-      title={connected ? t("modeModal.titleConnected") : t("modeModal.titlePreview")}
+      title={modalTitle}
       icon={
         <View
           style={{
             width: 8,
             height: 8,
             borderRadius: 4,
-            backgroundColor: connected ? colors.statusSuccess : colors.accent,
+            backgroundColor: isConnectedOrLocal ? colors.statusSuccess : colors.accent,
           }}
         />
       }
@@ -1154,7 +1170,7 @@ export function ConnectionModeModal({
       <Modal.Content>
         <View style={{ gap: 12 }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>
-            {connected ? t("modeModal.descConnected") : t("modeModal.descPreview")}
+            {modalDesc}
           </Text>
 
           <View
@@ -1167,28 +1183,55 @@ export function ConnectionModeModal({
               gap: 8,
             }}
           >
-            <DetailRow label={t("modeModal.hostLabel")} value={hostLabel} colors={colors} />
-            {localLabel ? (
-              <DetailRow label={t("modeModal.localLabel")} value={localLabel} colors={colors} />
-            ) : null}
-            {activeTransportLabel ? (
-              <DetailRow
-                label={t("modeModal.transportLabel")}
-                value={activeTransportLabel}
-                colors={colors}
-              />
-            ) : null}
-            {cleanTailscaleIp ? (
-              <DetailRow
-                label={t("modeModal.tailscaleLabel")}
-                value={cleanTailscaleIp}
-                colors={colors}
-                mono
-              />
-            ) : null}
+            {showLocalSelf ? (
+              <>
+                <DetailRow label={t("modeModal.currentHostLabel")} value={hostLabel} colors={colors} />
+                {localLabel ? (
+                  <DetailRow label={t("modeModal.localLabel")} value={localLabel} colors={colors} />
+                ) : null}
+                <DetailRow
+                  label={t("modeModal.connectedRemotesLabel")}
+                  value={t("modeModal.connectedRemotesCount").replace(
+                    "{count}",
+                    String(connectedRemoteCount ?? 0),
+                  )}
+                  colors={colors}
+                />
+                {cleanTailscaleIp ? (
+                  <DetailRow
+                    label={t("modeModal.tailscaleLabel")}
+                    value={cleanTailscaleIp}
+                    colors={colors}
+                    mono
+                  />
+                ) : null}
+              </>
+            ) : (
+              <>
+                <DetailRow label={t("modeModal.hostLabel")} value={hostLabel} colors={colors} />
+                {localLabel ? (
+                  <DetailRow label={t("modeModal.localLabel")} value={localLabel} colors={colors} />
+                ) : null}
+                {activeTransportLabel ? (
+                  <DetailRow
+                    label={t("modeModal.transportLabel")}
+                    value={activeTransportLabel}
+                    colors={colors}
+                  />
+                ) : null}
+                {cleanTailscaleIp ? (
+                  <DetailRow
+                    label={t("modeModal.tailscaleLabel")}
+                    value={cleanTailscaleIp}
+                    colors={colors}
+                    mono
+                  />
+                ) : null}
+              </>
+            )}
           </View>
 
-          {!connected ? (
+          {!isConnectedOrLocal ? (
             <MacInstallGuideCard
               colors={colors}
               polling={open && Boolean(onDetectedLocalController)}

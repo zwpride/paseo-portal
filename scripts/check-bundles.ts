@@ -1,5 +1,7 @@
 import { build } from "esbuild";
-import { resolve } from "node:path";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { buildSelfInstallBundle } from "./build-self-bundle.js";
 
 const root = resolve(import.meta.dirname, "..");
@@ -99,10 +101,31 @@ async function main() {
     `Bundle check passed: client=${clientResult.outputFiles[0].contents.byteLength}B, server=${serverResult.outputFiles[0].contents.byteLength}B`,
   );
 
-  const selfBundle = await buildSelfInstallBundle();
-  console.log(
-    `Self-install bundle check passed: ${(selfBundle.byteLength / 1024).toFixed(1)} KB (${selfBundle.outPath})`,
-  );
+  const tmpDir = mkdtempSync(join(tmpdir(), "paseo-portal-check-"));
+  try {
+    const tempOut = join(tmpDir, "self-install.tar.gz");
+    const selfBundle = await buildSelfInstallBundle({ outPath: tempOut });
+    if (selfBundle.byteLength >= 260 * 1024) {
+      throw new Error(
+        `[self-bundle] rebuilt bundle exceeds 260 KB limit: ${selfBundle.byteLength}B`,
+      );
+    }
+    const committedPath = resolve(root, "assets", "self-install.tar.gz");
+    if (!existsSync(committedPath)) {
+      throw new Error(`[self-bundle] missing committed archive: ${committedPath}`);
+    }
+    const committedSize = statSync(committedPath).size;
+    if (committedSize >= 260 * 1024) {
+      throw new Error(
+        `[self-bundle] committed archive exceeds 260 KB limit: ${committedSize}B`,
+      );
+    }
+    console.log(
+      `Self-install bundle check passed: ${(selfBundle.byteLength / 1024).toFixed(1)} KB (committed: ${(committedSize / 1024).toFixed(1)} KB, ${committedPath})`,
+    );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 main().catch((err) => {

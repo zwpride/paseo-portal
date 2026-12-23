@@ -303,6 +303,7 @@ export class PortalService {
         }
       }
     }
+    this.#notifyDiscoveryListeners();
     this.#scheduleEmit();
   }
 
@@ -377,7 +378,7 @@ export class PortalService {
       publicKeyB64: identity.publicKeyB64,
       pairingId: this.#config.autoPairingId!,
       pairingToken: this.#config.autoPairingToken!,
-      detectedPorts: this.#portScanner.lastSnapshot,
+      detectedPorts: this.#getFilteredDetectedPorts(),
       updatedAt: new Date().toISOString(),
     };
   }
@@ -411,13 +412,15 @@ export class PortalService {
     }
 
     if (!this.#config.pairedHosts) this.#config.pairedHosts = [];
+    const selfIdentity = this.#ensureIdentity();
     const updatedIds: string[] = [];
 
     for (const bundle of bundles) {
       // Skip self host bundle so a host does not list itself as a remote peer.
       if (
         bundle.hostId === this.#config.hostId ||
-        (this.#paseoServerId && bundle.paseoServerId === this.#paseoServerId)
+        (this.#paseoServerId && bundle.paseoServerId === this.#paseoServerId) ||
+        bundle.routeId === selfIdentity.routeId
       ) {
         continue;
       }
@@ -522,7 +525,7 @@ export class PortalService {
       tailscaleIp: detectTailscaleIp(),
       localControllerPort: this.#localController.port,
       directPort: this.#remoteNode.directPort,
-      detectedPorts: this.#portScanner.lastSnapshot,
+      detectedPorts: this.#getFilteredDetectedPorts(),
       portAttributes: this.#config.portAttributes ?? [],
       settings,
       forwards: this.#clientNode.getForwardStates(this.#config.forwards ?? []),
@@ -582,6 +585,12 @@ export class PortalService {
     labelOverride?: string,
   ): Promise<{ host: PairedRemoteHost; state: PortalFullState }> {
     const offer = parsePairingCode(pairingCode);
+    if (
+      offer.hostId === this.#config.hostId ||
+      offer.routeId === this.#ensureIdentity().routeId
+    ) {
+      throw new PortalCodedError("AUTH_INVALID", "Cannot pair a host with itself.", false);
+    }
     const existing = (this.#config.pairedHosts ?? []).find((h) => h.hostId === offer.hostId);
     const entry: PersistedPairedHost = {
       id: existing?.id ?? `h_${randomUUID().replace(/-/g, "").slice(0, 10)}`,
@@ -688,7 +697,11 @@ export class PortalService {
     this.#saveConfig();
 
     const opened = await this.#clientNode.openForward(cfg);
+    if (this.#started) {
+      void this.#runPortScan(true);
+    }
     const state = this.getState();
+    this.#notifyDiscoveryListeners();
     this.#emitNow();
     return {
       forward: opened.state,
@@ -723,7 +736,11 @@ export class PortalService {
     this.#saveConfig();
 
     const updated = await this.#clientNode.updateForward(cfg);
+    if (this.#started) {
+      void this.#runPortScan(true);
+    }
     const state = this.getState();
+    this.#notifyDiscoveryListeners();
     this.#emitNow();
     return {
       forward: updated.state,
@@ -783,13 +800,16 @@ export class PortalService {
     remoteHostId: string,
     detectedPorts: DetectedPortService[],
   ): Promise<void> {
+    if (remoteHostId === this.#config.hostId) return;
     const settings = this.#getSettings();
     const rules = this.#config.portAttributes ?? [];
+    const excludedLocalPorts = this.#getExcludedPorts();
     for (const svc of detectedPorts) {
       if (svc.ignored) continue;
-      const rule = rules.find(
-        (r) => (r.key === remoteHostId || r.key === "self" || r.key === hostRefId) && r.port === svc.port,
-      );
+      if (excludedLocalPorts.has(svc.port)) continue;
+      const rule =
+        rules.find((r) => r.key === remoteHostId && r.port === svc.port) ??
+        rules.find((r) => r.key === hostRefId && r.port === svc.port);
       if (rule?.ignored) continue;
       const shouldForward =
         rule?.autoForward === true ||
@@ -802,13 +822,16 @@ export class PortalService {
       );
       if (alreadyRunning) continue;
       try {
-        await this.openForward({
+        const opened = await this.openForward({
           hostRefId,
           remotePort: svc.port,
           path: rule?.defaultPath ?? svc.defaultPath,
           name: rule?.label ?? svc.label,
           visibility: "private",
         });
+        if (opened.forward.actualLocalPort) {
+          excludedLocalPorts.add(opened.forward.actualLocalPort);
+        }
       } catch {
         // Auto-forward is best-effort.
       }
@@ -822,6 +845,10 @@ export class PortalService {
       this.#saveConfig();
     }
     await this.#clientNode.stopForward(id);
+    if (this.#started) {
+      void this.#runPortScan(true);
+    }
+    this.#notifyDiscoveryListeners();
     this.#emitNow();
     return this.getState();
   }
@@ -830,6 +857,10 @@ export class PortalService {
     await this.#clientNode.stopForward(id);
     this.#config.forwards = (this.#config.forwards ?? []).filter((f) => f.id !== id);
     this.#saveConfig();
+    if (this.#started) {
+      void this.#runPortScan(true);
+    }
+    this.#notifyDiscoveryListeners();
     this.#emitNow();
     return this.getState();
   }
@@ -1249,15 +1280,22 @@ export class PortalService {
     return excluded;
   }
 
+  #getFilteredDetectedPorts(): DetectedPortService[] {
+    const excluded = this.#getExcludedPorts();
+    if (excluded.size === 0) return this.#portScanner.lastSnapshot;
+    return this.#portScanner.lastSnapshot.filter((svc) => !excluded.has(svc.port));
+  }
+
   async #runPortScan(emitIfChanged: boolean): Promise<DetectedPortService[]> {
-    const prev = this.#portScanner.lastSnapshot;
-    const next = await this.#portScanner.scanNow(
+    const prev = this.#getFilteredDetectedPorts();
+    await this.#portScanner.scanNow(
       this.#getExcludedPorts(),
       this.#config.pendingAgentPreviews ?? [],
       this.#config.portAttributes ?? [],
       this.#config.hostId ?? "self",
     );
-    if (emitIfChanged && !areDetectedPortsEqual(prev, next)) {
+    const next = this.#getFilteredDetectedPorts();
+    if (this.#started && emitIfChanged && !areDetectedPortsEqual(prev, next)) {
       this.#scheduleEmit();
       this.#notifyDiscoveryListeners();
     }

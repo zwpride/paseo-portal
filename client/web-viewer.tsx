@@ -121,6 +121,7 @@ function ToolbarButton({
   active,
   disabled,
   accessibilityLabel,
+  variant = "ghost",
 }: {
   label?: string;
   iconName?: string;
@@ -129,6 +130,7 @@ function ToolbarButton({
   active?: boolean;
   disabled?: boolean;
   accessibilityLabel?: string;
+  variant?: "ghost" | "outline" | "soft" | "segmented";
 }) {
   return (
     <Pressable
@@ -137,39 +139,80 @@ function ToolbarButton({
       accessibilityState={{ disabled: Boolean(disabled), selected: Boolean(active) }}
       disabled={disabled}
       onPress={onPress}
-      style={(state: { pressed: boolean; hovered?: boolean }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 4,
-        paddingHorizontal: label ? 8 : 6,
-        paddingVertical: 5,
-        borderRadius: 6,
-        borderWidth: 1,
-        borderColor: active ? colors.accent : colors.border,
-        backgroundColor: active
-          ? colors.accent
-          : state.pressed
+      style={(state: { pressed: boolean; hovered?: boolean }) => {
+        const hovered = Boolean(state.hovered) && !disabled;
+        const pressed = state.pressed && !disabled;
+        let backgroundColor = "transparent";
+        let borderColor = "transparent";
+        let borderWidth = 1;
+
+        if (variant === "segmented") {
+          backgroundColor = active
             ? colors.surface2
-            : state.hovered
+            : pressed || hovered
+              ? colors.surface1
+              : "transparent";
+          borderColor = active ? colors.border : "transparent";
+          borderWidth = 1;
+        } else if (variant === "outline") {
+          backgroundColor = active
+            ? colors.surface2
+            : pressed || hovered
               ? colors.surface2
-              : colors.surface1,
-        opacity: disabled ? 0.45 : state.pressed ? 0.85 : 1,
-        cursor: disabled ? "default" : "pointer",
-      } as ViewStyle)}
+              : colors.surface0;
+          borderColor = active ? colors.accent : colors.border;
+        } else if (variant === "soft") {
+          backgroundColor = pressed
+            ? colors.surface2
+            : hovered
+              ? colors.surface2
+              : colors.surface1;
+          borderColor = active ? colors.accent : colors.border;
+        } else {
+          // ghost
+          backgroundColor = active
+            ? colors.surface2
+            : pressed || hovered
+              ? colors.surface2
+              : "transparent";
+          borderColor = active ? colors.border : hovered ? colors.border : "transparent";
+        }
+
+        return {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 4,
+          paddingHorizontal: variant === "segmented" ? 7 : label ? 8 : 5,
+          paddingVertical: variant === "segmented" ? 3 : 5,
+          borderRadius: variant === "segmented" ? 5 : 6,
+          borderWidth,
+          borderColor,
+          backgroundColor,
+          opacity: disabled ? 0.4 : pressed ? 0.8 : 1,
+          cursor: disabled ? "default" : "pointer",
+        } as ViewStyle;
+      }}
     >
       {iconName ? (
         <Icon
           name={iconName}
           size={13}
-          color={active ? colors.accentForeground : colors.foreground}
+          color={active ? colors.accent : colors.foregroundMuted}
         />
       ) : null}
       {label ? (
         <Text
           style={{
-            color: active ? colors.accentForeground : colors.foreground,
+            color: active
+              ? variant === "segmented"
+                ? colors.foreground
+                : colors.accent
+              : variant === "segmented"
+                ? colors.foregroundMuted
+                : colors.foreground,
             fontSize: 11,
-            fontWeight: "600",
+            fontWeight: active ? "600" : "500",
+            fontVariant: ["tabular-nums"],
           }}
         >
           {label}
@@ -261,6 +304,7 @@ export function PortalWebViewer({
     setHistoryIndex(0);
     setAddressInput(clean);
     setSnapshot(null);
+    setLoadError(null);
     setReloadNonce((n) => n + 1);
   }, [activeTabId, port, initialPath]);
 
@@ -664,29 +708,48 @@ export function PortalWebViewer({
         <View
           style={{
             flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            paddingHorizontal: 10,
-            paddingVertical: 6,
+            alignItems: "flex-end",
+            gap: 4,
+            paddingHorizontal: 8,
+            paddingTop: 5,
             borderBottomWidth: 1,
             borderColor: colors.border,
             backgroundColor: colors.surface1,
           }}
         >
-          <ToolbarButton
-            iconName="ArrowLeft"
-            label={t("viewer.backToPorts")}
-            onPress={onBackToPorts}
-            colors={colors}
+          <View style={{ paddingBottom: 4, paddingRight: 2 }}>
+            <ToolbarButton
+              iconName="ArrowLeft"
+              label={t("viewer.backToPorts")}
+              onPress={onBackToPorts}
+              colors={colors}
+              variant="ghost"
+            />
+          </View>
+          <View
+            style={{
+              width: 1,
+              height: 16,
+              backgroundColor: colors.border,
+              marginBottom: 7,
+              marginRight: 2,
+            }}
           />
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
-            contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+            contentContainerStyle={{ flexDirection: "row", alignItems: "flex-end", gap: 2 }}
             style={{ flex: 1 }}
           >
             {tabs.map((tab) => {
               const isActive = tab.id === activeTabId;
+              const dotColor = isActive
+                ? loadError
+                  ? colors.statusDanger
+                  : loading
+                    ? colors.foregroundMuted
+                    : colors.statusSuccess
+                : colors.foregroundMuted;
               return (
                 <View
                   key={tab.id}
@@ -694,26 +757,56 @@ export function PortalWebViewer({
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 4,
-                    paddingLeft: 8,
-                    paddingRight: onCloseTab ? 4 : 8,
-                    paddingVertical: 4,
-                    borderRadius: 6,
-                    borderWidth: 1,
-                    borderColor: isActive ? colors.accent : colors.border,
-                    backgroundColor: isActive ? colors.surface0 : colors.surface2,
+                    paddingLeft: 9,
+                    paddingRight: onCloseTab ? 4 : 9,
+                    paddingVertical: 6,
+                    borderTopLeftRadius: 6,
+                    borderTopRightRadius: 6,
+                    borderBottomWidth: 2,
+                    borderBottomColor: isActive ? colors.accent : "transparent",
+                    backgroundColor: isActive ? colors.surface0 : "transparent",
                   }}
                 >
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityState={{ selected: isActive }}
                     onPress={() => onSelectTab(tab.id)}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 5, cursor: "pointer" } as ViewStyle}
+                    style={(pressState: { pressed: boolean; hovered?: boolean }) => ({
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      opacity: pressState.pressed ? 0.78 : isActive || pressState.hovered ? 1 : 0.75,
+                      cursor: "pointer",
+                    } as ViewStyle)}
                   >
-                    <Text style={{ color: isActive ? colors.accent : colors.foregroundMuted, fontSize: 11, fontWeight: "700" }}>
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor: dotColor,
+                        opacity: isActive ? 1 : 0.55,
+                      }}
+                    />
+                    <Text
+                      style={{
+                        color: isActive ? colors.accent : colors.foregroundMuted,
+                        fontSize: 11,
+                        fontWeight: "700",
+                        fontFamily: "monospace",
+                        fontVariant: ["tabular-nums"],
+                      }}
+                    >
                       :{tab.port}
                     </Text>
                     <Text
                       numberOfLines={1}
-                      style={{ color: colors.foreground, fontSize: 11, fontWeight: isActive ? "600" : "400", maxWidth: 180 }}
+                      style={{
+                        color: isActive ? colors.foreground : colors.foregroundMuted,
+                        fontSize: 11,
+                        fontWeight: isActive ? "600" : "400",
+                        maxWidth: 170,
+                      }}
                     >
                       {tab.title || tab.path}
                     </Text>
@@ -723,9 +816,22 @@ export function PortalWebViewer({
                       accessibilityRole="button"
                       accessibilityLabel={t("viewer.closeTab")}
                       onPress={() => onCloseTab(tab.id)}
-                      style={{ paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4, cursor: "pointer" } as ViewStyle}
+                      style={(pressState: { pressed: boolean; hovered?: boolean }) => ({
+                        width: 18,
+                        height: 18,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        borderRadius: 4,
+                        backgroundColor:
+                          pressState.pressed || pressState.hovered ? colors.surface2 : "transparent",
+                        cursor: "pointer",
+                      } as ViewStyle)}
                     >
-                      <Icon name="X" size={11} color={colors.foregroundMuted} />
+                      <Icon
+                        name="X"
+                        size={11}
+                        color={isActive ? colors.foregroundMuted : colors.foregroundMuted}
+                      />
                     </Pressable>
                   ) : null}
                 </View>
@@ -741,48 +847,65 @@ export function PortalWebViewer({
           flexDirection: "row",
           flexWrap: "wrap",
           alignItems: "center",
-          gap: 6,
+          gap: 5,
           paddingHorizontal: 10,
-          paddingVertical: 7,
+          paddingVertical: 6,
           borderBottomWidth: 1,
           borderColor: colors.border,
           backgroundColor: colors.surface1,
         }}
       >
-        <ToolbarButton
-          iconName="ChevronLeft"
-          accessibilityLabel={t("viewer.back")}
-          disabled={historyIndex <= 0}
-          onPress={handleBack}
-          colors={colors}
-        />
-        <ToolbarButton
-          iconName="ChevronRight"
-          accessibilityLabel={t("viewer.forward")}
-          disabled={historyIndex >= history.length - 1}
-          onPress={handleForward}
-          colors={colors}
-        />
-        <ToolbarButton
-          iconName="RotateCw"
-          accessibilityLabel={t("viewer.reload")}
-          onPress={handleReload}
-          colors={colors}
-        />
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 1 }}>
+          <ToolbarButton
+            iconName="ChevronLeft"
+            accessibilityLabel={t("viewer.back")}
+            disabled={historyIndex <= 0}
+            onPress={handleBack}
+            colors={colors}
+          />
+          <ToolbarButton
+            iconName="ChevronRight"
+            accessibilityLabel={t("viewer.forward")}
+            disabled={historyIndex >= history.length - 1}
+            onPress={handleForward}
+            colors={colors}
+          />
+          <ToolbarButton
+            iconName="RotateCw"
+            accessibilityLabel={t("viewer.reload")}
+            onPress={handleReload}
+            colors={colors}
+          />
+        </View>
 
+        {/* Unified URL Omnibox */}
         <View
           style={{
             flex: 1,
-            minWidth: compact ? 150 : 210,
+            minWidth: compact ? 180 : 250,
             flexDirection: "row",
             alignItems: "center",
             borderWidth: 1,
-            borderColor: colors.border,
-            borderRadius: 6,
+            borderColor: loadError ? colors.statusDanger : colors.border,
+            borderRadius: 8,
             backgroundColor: colors.surface0,
-            overflow: "hidden",
+            paddingLeft: 8,
+            paddingRight: 4,
+            minHeight: 30,
+            gap: 4,
           }}
         >
+          <Icon name="Globe" size={12} color={colors.foregroundMuted} />
+          <Text
+            style={{
+              color: colors.foregroundMuted,
+              fontSize: 11,
+              fontFamily: "monospace",
+              fontVariant: ["tabular-nums"],
+            }}
+          >
+            127.0.0.1:
+          </Text>
           <TextInput
             value={portInput}
             onChangeText={setPortInput}
@@ -791,16 +914,16 @@ export function PortalWebViewer({
             placeholder="8000"
             placeholderTextColor={colors.foregroundMuted}
             style={{
-              width: 58,
-              paddingHorizontal: 8,
-              paddingVertical: 5,
+              width: 46,
+              paddingVertical: 4,
+              paddingHorizontal: 0,
               color: colors.accent,
               fontSize: 12,
               fontWeight: "700",
-              borderRightWidth: 1,
-              borderColor: colors.border,
+              fontFamily: "monospace",
             }}
           />
+          <View style={{ width: 1, height: 14, backgroundColor: colors.border, marginHorizontal: 2 }} />
           <TextInput
             value={addressInput}
             onChangeText={setAddressInput}
@@ -809,84 +932,132 @@ export function PortalWebViewer({
             placeholderTextColor={colors.foregroundMuted}
             style={{
               flex: 1,
-              minWidth: 80,
-              paddingHorizontal: 8,
-              paddingVertical: 5,
+              minWidth: 68,
+              paddingHorizontal: 4,
+              paddingVertical: 4,
               color: colors.foreground,
               fontSize: 12,
+              fontFamily: "monospace",
             }}
+          />
+
+          {/* Inline HTTP Status / Latency / Stream Telemetry Pill */}
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 7,
+              paddingVertical: 2,
+              borderRadius: 999,
+              backgroundColor: colors.surface2,
+            }}
+          >
+            <View
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: loadError
+                  ? colors.statusDanger
+                  : loading
+                    ? colors.foregroundMuted
+                    : snapshot && snapshot.status < 400
+                      ? colors.statusSuccess
+                      : colors.statusWarning,
+              }}
+            />
+            <Text
+              style={{
+                fontSize: 10,
+                fontWeight: "600",
+                fontFamily: "monospace",
+                fontVariant: ["tabular-nums"],
+                color: loadError
+                  ? colors.statusDanger
+                  : loading
+                    ? colors.foregroundMuted
+                    : snapshot && snapshot.status < 400
+                      ? colors.statusSuccess
+                      : colors.statusWarning,
+              }}
+            >
+              {loadError
+                ? "ERR"
+                : loading
+                  ? t("viewer.loadingShort")
+                  : snapshot
+                    ? `${snapshot.status} · ${snapshot.latencyMs}ms`
+                    : "-"}
+            </Text>
+            {sseStreams.length > 0 ? (
+              <Text
+                style={{
+                  fontSize: 9,
+                  fontWeight: "700",
+                  fontFamily: "monospace",
+                  color: colors.accent,
+                }}
+              >
+                SSE {sseStreams.length}
+              </Text>
+            ) : null}
+            {wsStreams.length > 0 ? (
+              <Text
+                style={{
+                  fontSize: 9,
+                  fontWeight: "700",
+                  fontFamily: "monospace",
+                  color: colors.statusSuccess,
+                }}
+              >
+                WS {wsStreams.length}
+              </Text>
+            ) : null}
+          </View>
+
+          <ToolbarButton
+            label={t("viewer.go")}
+            onPress={handleGo}
+            colors={colors}
+            variant="ghost"
           />
         </View>
 
-        <ToolbarButton label={t("viewer.go")} onPress={handleGo} colors={colors} />
-
-        {/* Telemetry badge */}
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 5,
-            paddingHorizontal: 7,
-            paddingVertical: 4,
-            borderRadius: 5,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface2,
-          }}
-        >
-          <Text
+        {/* Segmented Viewport Presets */}
+        {!compact ? (
+          <View
             style={{
-              fontSize: 10,
-              fontWeight: "700",
-              color: loadError
-                ? colors.statusDanger
-                : loading
-                  ? colors.foregroundMuted
-                  : snapshot && snapshot.status < 400
-                    ? colors.statusSuccess
-                    : colors.statusWarning,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 1,
+              padding: 2,
+              borderRadius: 7,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface0,
             }}
           >
-            {loadError
-              ? "ERR"
-              : loading
-                ? t("viewer.loadingShort")
-                : snapshot
-                  ? `HTTP ${snapshot.status} · ${snapshot.latencyMs}ms`
-                  : "-"}
-          </Text>
-          {sseStreams.length > 0 ? (
-            <Text style={{ fontSize: 10, fontWeight: "700", color: colors.accent }}>
-              SSE {sseStreams.length}
-            </Text>
-          ) : null}
-          {wsStreams.length > 0 ? (
-            <Text style={{ fontSize: 10, fontWeight: "700", color: colors.statusSuccess }}>
-              WS {wsStreams.length}
-            </Text>
-          ) : null}
-        </View>
-
-        {/* Viewport Presets */}
-        {!compact ? (
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
             <ToolbarButton
               label={t("viewer.vpAuto")}
               active={viewport === "auto"}
               onPress={() => setViewport("auto")}
               colors={colors}
+              variant="segmented"
             />
             <ToolbarButton
               label="1280"
               active={viewport === "desktop"}
               onPress={() => setViewport("desktop")}
               colors={colors}
+              variant="segmented"
             />
             <ToolbarButton
               label="390"
               active={viewport === "mobile"}
               onPress={() => setViewport("mobile")}
               colors={colors}
+              variant="segmented"
             />
           </View>
         ) : null}
@@ -894,9 +1065,11 @@ export function PortalWebViewer({
         {onOpenBeside ? (
           <ToolbarButton
             iconName="PanelRight"
-            label={t("viewer.openBeside")}
+            label={compact ? undefined : t("viewer.openBeside")}
+            accessibilityLabel={t("viewer.openBeside")}
             onPress={() => onOpenBeside(currentPort, snapshot?.path ?? currentPath, snapshot?.title ?? initialTitle)}
             colors={colors}
+            variant="ghost"
           />
         ) : null}
 
@@ -906,6 +1079,7 @@ export function PortalWebViewer({
           active={devtoolsOpen}
           onPress={() => setDevtoolsOpen((v) => !v)}
           colors={colors}
+          variant="outline"
         />
       </View>
 
@@ -917,10 +1091,10 @@ export function PortalWebViewer({
             <Text style={{ color: colors.foreground, fontSize: 14, fontWeight: "600" }}>
               {t("viewer.loadFailed")}
             </Text>
-            <Text selectable style={{ color: colors.foregroundMuted, fontSize: 12, textAlign: "center", maxWidth: 460 }}>
+            <Text selectable style={{ color: colors.foregroundMuted, fontSize: 12, fontFamily: "monospace", textAlign: "center", maxWidth: 460 }}>
               http://127.0.0.1:{currentPort}{currentPath} — {loadError}
             </Text>
-            <ToolbarButton label={t("viewer.retry")} iconName="RotateCw" active onPress={handleReload} colors={colors} />
+            <ToolbarButton label={t("viewer.retry")} iconName="RotateCw" active variant="outline" onPress={handleReload} colors={colors} />
           </View>
         ) : snapshot ? (
           <View style={frameWrapperStyle}>
@@ -937,7 +1111,7 @@ export function PortalWebViewer({
           </View>
         ) : (
           <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: 12, fontFamily: "monospace" }}>
               {t("viewer.loading")} http://127.0.0.1:{currentPort}{currentPath}
             </Text>
           </View>
@@ -948,10 +1122,10 @@ export function PortalWebViewer({
       {devtoolsOpen ? (
         <View
           style={{
-            height: 196,
+            height: 204,
             borderTopWidth: 1,
             borderColor: colors.border,
-            backgroundColor: colors.surface1,
+            backgroundColor: colors.surface0,
           }}
         >
           <View
@@ -960,32 +1134,78 @@ export function PortalWebViewer({
               justifyContent: "space-between",
               alignItems: "center",
               paddingHorizontal: 10,
-              paddingVertical: 5,
               borderBottomWidth: 1,
               borderColor: colors.border,
+              backgroundColor: colors.surface1,
               gap: 6,
             }}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <ToolbarButton
-                label={`${t("viewer.consoleTab")} (${consoleLogs.length})`}
-                active={devtoolsTab === "console"}
-                onPress={() => setDevtoolsTab("console")}
-                colors={colors}
-              />
-              <ToolbarButton
-                label={`${t("viewer.networkTab")} (${networkLogs.length})`}
-                active={devtoolsTab === "network"}
-                onPress={() => setDevtoolsTab("network")}
-                colors={colors}
-              />
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+              {(
+                [
+                  { id: "console" as const, label: t("viewer.consoleTab"), count: consoleLogs.length, badgeTone: errorCount > 0 ? colors.statusDanger : colors.foregroundMuted },
+                  { id: "network" as const, label: t("viewer.networkTab"), count: networkLogs.length, badgeTone: colors.foregroundMuted },
+                ]
+              ).map((item) => {
+                const isActive = devtoolsTab === item.id;
+                return (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected: isActive }}
+                    onPress={() => setDevtoolsTab(item.id)}
+                    style={(pressState: { pressed: boolean; hovered?: boolean }) => ({
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      paddingHorizontal: 8,
+                      paddingVertical: 7,
+                      borderBottomWidth: 2,
+                      borderBottomColor: isActive ? colors.accent : "transparent",
+                      opacity: pressState.pressed ? 0.78 : isActive || pressState.hovered ? 1 : 0.75,
+                      cursor: "pointer",
+                    } as ViewStyle)}
+                  >
+                    <Text
+                      style={{
+                        color: isActive ? colors.foreground : colors.foregroundMuted,
+                        fontSize: 11,
+                        fontWeight: isActive ? "600" : "500",
+                      }}
+                    >
+                      {item.label}
+                    </Text>
+                    <View
+                      style={{
+                        paddingHorizontal: 5,
+                        paddingVertical: 1,
+                        borderRadius: 999,
+                        backgroundColor: colors.surface2,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 9,
+                          fontWeight: "700",
+                          fontFamily: "monospace",
+                          fontVariant: ["tabular-nums"],
+                          color: item.id === "console" && errorCount > 0 ? item.badgeTone : colors.foregroundMuted,
+                        }}
+                      >
+                        {item.count}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
             </View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 3 }}>
               <ToolbarButton
                 iconName="Copy"
                 label={t("viewer.copyDiagnostics")}
                 onPress={handleCopyDiagnostics}
                 colors={colors}
+                variant="ghost"
               />
               <ToolbarButton
                 label={t("viewer.clearLogs")}
@@ -994,55 +1214,204 @@ export function PortalWebViewer({
                   else setNetworkLogs([]);
                 }}
                 colors={colors}
+                variant="ghost"
               />
             </View>
           </View>
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 8, gap: 4 }}>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 10, paddingVertical: 4 }}>
             {devtoolsTab === "console" ? (
               consoleLogs.length === 0 ? (
-                <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("viewer.consoleEmpty")}</Text>
+                <View style={{ alignItems: "center", justifyContent: "center", paddingVertical: 28, gap: 6 }}>
+                  <Icon name="Terminal" size={18} color={colors.foregroundMuted} />
+                  <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("viewer.consoleEmpty")}</Text>
+                </View>
               ) : (
-                consoleLogs.map((entry) => (
-                  <Text
-                    key={entry.id}
-                    selectable
-                    style={{
-                      fontSize: 11,
-                      fontFamily: "monospace",
-                      color:
-                        entry.level === "error"
-                          ? colors.statusDanger
-                          : entry.level === "warn"
-                            ? colors.statusWarning
-                            : colors.foreground,
-                    }}
-                  >
-                    [{formatTimeShort(entry.ts)}] {entry.level.toUpperCase()} {entry.message}
-                  </Text>
-                ))
+                consoleLogs.map((entry) => {
+                  const levelColor =
+                    entry.level === "error"
+                      ? colors.statusDanger
+                      : entry.level === "warn"
+                        ? colors.statusWarning
+                        : entry.level === "info"
+                          ? colors.accent
+                          : colors.foregroundMuted;
+                  const levelLabel = entry.level === "error" ? "ERR" : entry.level.toUpperCase();
+                  return (
+                    <View
+                      key={entry.id}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "flex-start",
+                        gap: 8,
+                        paddingVertical: 4,
+                        borderBottomWidth: 1,
+                        borderColor: colors.border,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontFamily: "monospace",
+                          fontVariant: ["tabular-nums"],
+                          color: colors.foregroundMuted,
+                          paddingTop: 1,
+                        }}
+                      >
+                        {formatTimeShort(entry.ts)}
+                      </Text>
+                      <View
+                        style={{
+                          minWidth: 38,
+                          alignItems: "center",
+                          paddingHorizontal: 5,
+                          paddingVertical: 1,
+                          borderRadius: 4,
+                          borderWidth: 1,
+                          borderColor: levelColor,
+                          backgroundColor: colors.surface1,
+                        }}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 9,
+                            fontWeight: "700",
+                            fontFamily: "monospace",
+                            color: levelColor,
+                          }}
+                        >
+                          {levelLabel}
+                        </Text>
+                      </View>
+                      <Text
+                        selectable
+                        style={{
+                          flex: 1,
+                          fontSize: 11,
+                          fontFamily: "monospace",
+                          color:
+                            entry.level === "error"
+                              ? colors.statusDanger
+                              : entry.level === "warn"
+                                ? colors.statusWarning
+                                : colors.foreground,
+                        }}
+                      >
+                        {entry.message}
+                      </Text>
+                    </View>
+                  );
+                })
               )
             ) : networkLogs.length === 0 ? (
-              <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("viewer.networkEmpty")}</Text>
+              <View style={{ alignItems: "center", justifyContent: "center", paddingVertical: 28, gap: 6 }}>
+                <Icon name="Globe" size={18} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: 11 }}>{t("viewer.networkEmpty")}</Text>
+              </View>
             ) : (
-              networkLogs.map((entry) => (
-                <Text
-                  key={entry.id}
-                  selectable
-                  style={{
-                    fontSize: 11,
-                    fontFamily: "monospace",
-                    color:
-                      entry.status === "ERR"
-                        ? colors.statusDanger
-                        : entry.kind === "SSE" || entry.kind === "WS"
-                          ? colors.accent
-                          : colors.foreground,
-                  }}
-                >
-                  [{formatTimeShort(entry.ts)}] {entry.method.padEnd(5)} {entry.path} → {entry.status}
-                  {entry.latencyMs !== undefined ? ` (${entry.latencyMs}ms)` : ""}
-                </Text>
-              ))
+              networkLogs.map((entry) => {
+                const statusNum = Number(entry.status.replace(/\D.*$/, ""));
+                const isErr = entry.status === "ERR" || (Number.isFinite(statusNum) && statusNum >= 500);
+                const isWarn = Number.isFinite(statusNum) && statusNum >= 400 && statusNum < 500;
+                const isStream = entry.kind === "SSE" || entry.kind === "WS";
+                const statusColor = isErr
+                  ? colors.statusDanger
+                  : isWarn
+                    ? colors.statusWarning
+                    : isStream
+                      ? colors.accent
+                      : colors.statusSuccess;
+                return (
+                  <View
+                    key={entry.id}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 8,
+                      paddingVertical: 4,
+                      borderBottomWidth: 1,
+                      borderColor: colors.border,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        fontFamily: "monospace",
+                        fontVariant: ["tabular-nums"],
+                        color: colors.foregroundMuted,
+                      }}
+                    >
+                      {formatTimeShort(entry.ts)}
+                    </Text>
+                    <View
+                      style={{
+                        minWidth: 46,
+                        alignItems: "center",
+                        paddingHorizontal: 5,
+                        paddingVertical: 1,
+                        borderRadius: 4,
+                        backgroundColor: colors.surface2,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 9,
+                          fontWeight: "700",
+                          fontFamily: "monospace",
+                          color: isStream ? colors.accent : colors.foreground,
+                        }}
+                      >
+                        {entry.method}
+                      </Text>
+                    </View>
+                    <Text
+                      selectable
+                      numberOfLines={1}
+                      style={{
+                        flex: 1,
+                        fontSize: 11,
+                        fontFamily: "monospace",
+                        color: colors.foreground,
+                      }}
+                    >
+                      {entry.path}
+                    </Text>
+                    <View
+                      style={{
+                        paddingHorizontal: 6,
+                        paddingVertical: 1,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: statusColor,
+                        backgroundColor: colors.surface1,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 9,
+                          fontWeight: "700",
+                          fontFamily: "monospace",
+                          fontVariant: ["tabular-nums"],
+                          color: statusColor,
+                        }}
+                      >
+                        {entry.status}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        minWidth: 44,
+                        textAlign: "right",
+                        fontSize: 10,
+                        fontFamily: "monospace",
+                        fontVariant: ["tabular-nums"],
+                        color: colors.foregroundMuted,
+                      }}
+                    >
+                      {entry.latencyMs !== undefined ? `${entry.latencyMs}ms` : ""}
+                    </Text>
+                  </View>
+                );
+              })
             )}
           </ScrollView>
         </View>
@@ -1086,6 +1455,7 @@ export function PortalWebWorkspacePanel(
 
   return (
     <PortalWebViewer
+      key={`${props.host.id}:${props.params.port}`}
       theme={props.theme}
       port={port}
       initialPath={path ?? "/"}

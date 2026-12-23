@@ -13,6 +13,8 @@
     "workspaceGroup": "Current workspace",
     "globalGroup": "Other running services",
     "openPortalScreen": "Console",
+    "allPorts": "All ports ↗",
+    "modeLocal": "This Machine",
     "modePreview": "In-App Preview",
     "modeConnected": "Local Forward",
     "empty": "No listening services yet.",
@@ -47,7 +49,7 @@
     "rechecking": "Checking local connection…",
     "recheckNotFound": "Local Portal controller not detected on 127.0.0.1:18765–18774 yet. Finish installing and retry.",
     "recheckFound": "Local Portal detected — opening browser…",
-    "gitNoteLabel": "Once pushed to GitHub, you can also run:",
+    "gitNoteLabel": "Or install via GitHub CLI:",
     "copyCmd": "Copy",
     "copiedCmd": "Install command copied",
     "pollingHint": "Auto-detecting Mac local connection…",
@@ -59,10 +61,15 @@
     "close": "Close"
   },
   "modeModal": {
+    "titleLocal": "Local Host & Forwarding Hub",
     "titlePreview": "In-App Preview Mode",
     "titleConnected": "Local Forwarding Ready",
+    "descLocal": "Services on this machine open directly on 127.0.0.1. This host also runs the local Portal forwarding controller for connected remote hosts.",
     "descPreview": "Viewing remote services through Paseo's built-in RPC preview with zero extra install. Install Portal on your Mac anytime to unlock external browser and curl access.",
     "descConnected": "Your local Portal controller is connected. Remote services can be mapped directly to local loopback ports for external browsers and curl.",
+    "currentHostLabel": "Current host",
+    "connectedRemotesLabel": "Connected remote hosts",
+    "connectedRemotesCount": "{count}",
     "hostLabel": "Remote host",
     "localLabel": "Local controller",
     "transportLabel": "Active transport",
@@ -90,6 +97,7 @@
     "installedToast": "Portal installed on {host}",
     "unconfiguredTitle": "Connected hosts without Portal",
     "unconfiguredHint": "One click deploys the pre-bundled plugin directly over Paseo — no npm or internet required.",
+    "dismiss": "Dismiss",
     "installFailed": "Auto-install failed"
   },
   "settings": {
@@ -154,7 +162,8 @@
   },
   "detected": {
     "title": "Detected services",
-    "empty": "No listening web services detected yet. Start a service or enter a port above to open it directly.",
+    "empty": "No listening web services detected yet",
+    "emptyHint": "Start a web service to see it here, or enter a port above to preview it.",
     "agentBadge": "Agent",
     "workspaceBadge": "Workspace",
     "autoBadge": "Auto",
@@ -196,6 +205,7 @@
   },
   "forwards": {
     "title": "Forwarded ports",
+    "localHubTitle": "Local forwards from remote hosts",
     "empty": "No active forwards yet. Click any detected service or enter a port above.",
     "open": "Browser",
     "openInApp": "In-App Web",

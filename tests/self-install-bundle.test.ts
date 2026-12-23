@@ -162,38 +162,73 @@ function createFakeOwnerSocketServer(socketPath: string): Promise<{
 }
 
 describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
-  it("builds a minified zero-node_modules assets/self-install.tar.gz under 210 KB that compiles under Paseo rules", async () => {
-    const { outPath, byteLength } = await buildSelfInstallBundle();
-    expect(existsSync(outPath)).toBe(true);
-    expect(byteLength).toBeGreaterThan(10_000);
-    expect(byteLength).toBeLessThan(210 * 1024);
-
+  it("builds an unminified zero-node_modules assets/self-install.tar.gz under 260 KB that compiles under Paseo rules", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "paseo-portal-build-"));
     const extracted = mkdtempSync(join(tmpdir(), "paseo-portal-extract-"));
+    const extractedCommitted = mkdtempSync(join(tmpdir(), "paseo-portal-committed-"));
     try {
+      const outPath = join(workDir, "self-install.tar.gz");
+      const outPath2 = join(workDir, "self-install-2.tar.gz");
+      const { byteLength } = await buildSelfInstallBundle({ outPath });
+      const second = await buildSelfInstallBundle({ outPath: outPath2 });
+      expect(existsSync(outPath)).toBe(true);
+      expect(byteLength).toBeGreaterThan(10_000);
+      expect(byteLength).toBeLessThan(260 * 1024);
+      // Determinism: consecutive builds must emit identical bytes.
+      expect(createHash("sha256").update(readFileSync(outPath)).digest("hex")).toBe(
+        createHash("sha256").update(readFileSync(outPath2)).digest("hex"),
+      );
+      expect(second.byteLength).toBe(byteLength);
+
+      const assertValidExtracted = (dir: string) => {
+        expect(existsSync(join(dir, "node_modules"))).toBe(false);
+        expect(existsSync(join(dir, "README.md"))).toBe(false);
+        expect(existsSync(join(dir, "index.client.tsx"))).toBe(true);
+        expect(existsSync(join(dir, "index.server.ts"))).toBe(true);
+        expect(existsSync(join(dir, "assets", "icon.png"))).toBe(true);
+
+        const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
+          version: string;
+        };
+        expect(pkg.version).toBe("0.4.0");
+
+        const manifest = JSON.parse(readFileSync(join(dir, "paseo-plugin.json"), "utf8")) as {
+          id?: string;
+          icon?: string;
+          media?: string[];
+          translations?: Record<string, { media?: string[] }>;
+          requirements?: { paseo?: string };
+          build?: unknown[];
+        };
+        // Paseo's PluginManifestSchema rejects `build: []` (`min(1)`), so pre-bundled manifests must omit `build`.
+        expect("build" in manifest).toBe(false);
+        expect(manifest.build).toBeUndefined();
+        expect(manifest.id).toBe("paseo-portal");
+        expect(manifest.icon).toMatch(/\.png$/i);
+        expect(manifest.requirements?.paseo).toBe(">=0.22.0");
+
+        // Self-install archives omit screenshots, so no dangling `media` entries may remain.
+        expect("media" in manifest).toBe(false);
+        for (const [locale, entry] of Object.entries(manifest.translations ?? {})) {
+          expect("media" in entry, `self-bundle translations.${locale} must omit media`).toBe(false);
+        }
+        for (const mediaPath of [
+          ...(manifest.media ?? []),
+          ...Object.values(manifest.translations ?? {}).flatMap((entry) => entry.media ?? []),
+        ]) {
+          expect(existsSync(join(dir, mediaPath)), `missing media asset ${mediaPath}`).toBe(true);
+        }
+      };
+
       execFileSync("tar", ["-xzf", outPath, "-C", extracted]);
-      expect(existsSync(join(extracted, "node_modules"))).toBe(false);
-      expect(existsSync(join(extracted, "README.md"))).toBe(false);
-      expect(existsSync(join(extracted, "index.client.tsx"))).toBe(true);
-      expect(existsSync(join(extracted, "index.server.ts"))).toBe(true);
-      expect(existsSync(join(extracted, "assets", "icon.png"))).toBe(true);
+      assertValidExtracted(extracted);
 
-      const pkg = JSON.parse(readFileSync(join(extracted, "package.json"), "utf8")) as {
-        version: string;
-      };
-      expect(pkg.version).toBe("0.4.0");
-
-      const manifest = JSON.parse(readFileSync(join(extracted, "paseo-plugin.json"), "utf8")) as {
-        id?: string;
-        icon?: string;
-        requirements?: { paseo?: string };
-        build?: unknown[];
-      };
-      // Paseo's PluginManifestSchema rejects `build: []` (`min(1)`), so pre-bundled manifests must omit `build`.
-      expect("build" in manifest).toBe(false);
-      expect(manifest.build).toBeUndefined();
-      expect(manifest.id).toBe("paseo-portal");
-      expect(manifest.icon).toMatch(/\.png$/i);
-      expect(manifest.requirements?.paseo).toBe(">=0.22.0");
+      // Verify committed assets/self-install.tar.gz exists, fits limit, and has no dangling media.
+      const committedPath = join(root, "assets", "self-install.tar.gz");
+      expect(existsSync(committedPath)).toBe(true);
+      expect(statSync(committedPath).size).toBeLessThan(260 * 1024);
+      execFileSync("tar", ["-xzf", committedPath, "-C", extractedCommitted]);
+      assertValidExtracted(extractedCommitted);
 
       // Compile extracted self-contained files exactly like Paseo's compiler-build.js (format: cjs)
       const [clientCompile, serverCompile] = await Promise.all([
@@ -233,11 +268,10 @@ describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
       expect(serverCompile.outputFiles[0].contents.byteLength).toBeGreaterThan(30_000);
       expect(serverCompile.outputFiles[0].text).not.toContain('require("bufferutil")');
       expect(serverCompile.outputFiles[0].text).not.toContain('require("utf-8-validate")');
-
-      const archiveBytes = readFileSync(outPath);
-      expect(statSync(join(root, "assets", "self-install.tar.gz")).size).toBe(archiveBytes.byteLength);
     } finally {
+      rmSync(workDir, { recursive: true, force: true });
       rmSync(extracted, { recursive: true, force: true });
+      rmSync(extractedCommitted, { recursive: true, force: true });
     }
   });
 
@@ -674,6 +708,48 @@ echo "FAKE_PASEO_OK $@"
       expect(result.logs.some((l) => l.includes("__PORTAL_INSTALL_OK__"))).toBe(true);
     } finally {
       (globalThis as { Buffer?: unknown }).Buffer = savedBuffer;
+    }
+  });
+
+  it("keeps OVERVIEW.md and OVERVIEW.zh-CN.md compliant with Paseo Marketplace rules", () => {
+    const forbiddenStrings = [
+      "paseo plugin add",
+      "paseo plugin install",
+      "npm install",
+      "npm i",
+      "npm run",
+      "v1.",
+      "—",
+    ];
+    for (const fileName of ["OVERVIEW.md", "OVERVIEW.zh-CN.md"]) {
+      const content = readFileSync(join(root, fileName), "utf8");
+      const lower = content.toLowerCase();
+      for (const forbidden of forbiddenStrings) {
+        expect(lower, `${fileName} must not contain "${forbidden}"`).not.toContain(
+          forbidden.toLowerCase(),
+        );
+      }
+    }
+
+    const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
+      version: string;
+      files?: string[];
+    };
+    expect(pkg.version).toBe("0.4.0");
+    expect(pkg.files).toContain("assets/");
+
+    const manifest = JSON.parse(readFileSync(join(root, "paseo-plugin.json"), "utf8")) as {
+      media?: string[];
+      translations?: { "zh-CN"?: { media?: string[] } };
+      requirements?: { paseo?: string };
+    };
+    expect(manifest.requirements?.paseo).toBe(">=0.22.0");
+    expect(manifest.media?.length).toBeGreaterThan(0);
+    for (const mediaPath of [
+      ...(manifest.media ?? []),
+      ...(manifest.translations?.["zh-CN"]?.media ?? []),
+    ]) {
+      expect(existsSync(join(root, mediaPath)), `missing media asset ${mediaPath}`).toBe(true);
     }
   });
 });

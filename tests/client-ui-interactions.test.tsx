@@ -3,10 +3,13 @@ import en from "../client/locales/en.json";
 import zhCN from "../client/locales/zh-CN.json";
 import {
   LOCAL_HOST_SELECTOR,
+  MAC_INSTALL_CMD,
   buildDetectedItems,
+  filterForwardsForHostView,
   formatErrorMessage,
   groupDetectedPortsForWorkspace,
   invokeOpenBrowserSafely,
+  isPeerRunningLocalController,
   matchWorkspaceCwd,
   normalizeLocalPath,
   parsePortsSlashArgs,
@@ -14,7 +17,7 @@ import {
   resolveLocalHostSelection,
   resolveTailscaleDirectUrl,
 } from "../client/portal-helpers.js";
-import type { DetectedPortService } from "../shared/types.js";
+import type { DetectedPortService, ForwardEntryState } from "../shared/types.js";
 
 function collectLeafKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   const keys: string[] = [];
@@ -47,6 +50,32 @@ function makeService(port: number, overrides: Partial<DetectedPortService> = {})
     source: "scan",
     protocol: "http",
     httpStatus: 200,
+    ...overrides,
+  };
+}
+
+function makeForward(overrides: Partial<ForwardEntryState> & { id: string; hostRefId: string; remotePort: number }): ForwardEntryState {
+  return {
+    hostLabel: "remote",
+    name: `fwd-${overrides.remotePort}`,
+    defaultPath: "/",
+    preferredLocalPort: 0,
+    actualLocalPort: overrides.remotePort,
+    localOrigin: `http://127.0.0.1:${overrides.remotePort}`,
+    openUrl: `http://127.0.0.1:${overrides.remotePort}/`,
+    copyUrl: `http://127.0.0.1:${overrides.remotePort}/`,
+    visibility: "private",
+    lanShareUrl: null,
+    enabled: true,
+    activeTransport: "direct",
+    status: "active",
+    fault: null,
+    activeStreams: 0,
+    activeWebSockets: 0,
+    lastHttpStatus: 200,
+    lastLatencyMs: 12,
+    bytesIn: 0,
+    bytesOut: 0,
     ...overrides,
   };
 }
@@ -269,29 +298,11 @@ describe("invokeOpenBrowserSafely", () => {
 });
 
 describe("resolveLocalHostSelection", () => {
-  it("defaults to first paired host when present", () => {
+  it("always returns __local__ to enforce 1-Host-1-View even when paired hosts exist", () => {
     expect(
       resolveLocalHostSelection({
         currentSelection: "",
         pairedHosts: [{ id: "host-a" }, { id: "host-b" }],
-      }),
-    ).toBe("host-a");
-  });
-
-  it("defaults to __local__ when no paired hosts exist", () => {
-    expect(
-      resolveLocalHostSelection({
-        currentSelection: "",
-        pairedHosts: [],
-      }),
-    ).toBe(LOCAL_HOST_SELECTOR);
-  });
-
-  it("preserves valid selections including __local__ and resets stale ones", () => {
-    expect(
-      resolveLocalHostSelection({
-        currentSelection: LOCAL_HOST_SELECTOR,
-        pairedHosts: [{ id: "host-a" }],
       }),
     ).toBe(LOCAL_HOST_SELECTOR);
 
@@ -300,14 +311,21 @@ describe("resolveLocalHostSelection", () => {
         currentSelection: "host-b",
         pairedHosts: [{ id: "host-a" }, { id: "host-b" }],
       }),
-    ).toBe("host-b");
+    ).toBe(LOCAL_HOST_SELECTOR);
 
     expect(
       resolveLocalHostSelection({
         currentSelection: "host-removed",
         pairedHosts: [{ id: "host-a" }],
       }),
-    ).toBe("host-a");
+    ).toBe(LOCAL_HOST_SELECTOR);
+
+    expect(
+      resolveLocalHostSelection({
+        currentSelection: "",
+        pairedHosts: [],
+      }),
+    ).toBe(LOCAL_HOST_SELECTOR);
   });
 });
 
@@ -338,10 +356,10 @@ describe("buildDetectedItems", () => {
     },
   ];
 
-  it("shows local detected ports when __local__ is selected", () => {
+  it("always shows local hostState ports on local view and never mixes pairedHosts ports", () => {
     const items = buildDetectedItems({
       isLocalHostView: true,
-      selectedHostRefId: LOCAL_HOST_SELECTOR,
+      selectedHostRefId: "ref-gpu",
       currentHostId: "srv_mac",
       hostState: localHostState,
       pairedHosts,
@@ -349,10 +367,13 @@ describe("buildDetectedItems", () => {
     });
 
     expect(items.map((i) => i.service.port)).toEqual([5173, 3000]);
-    expect(items[0]?.isLocalDirect).toBe(true);
+    expect(items.every((i) => i.isLocalDirect)).toBe(true);
+    expect(items.every((i) => i.hostRefId === LOCAL_HOST_SELECTOR)).toBe(true);
+    expect(items.every((i) => i.hostKey === "mac-local")).toBe(true);
+    expect(items.every((i) => i.hostLabel === "MacBook")).toBe(true);
+    expect(items.every((i) => i.serverId === "srv_mac")).toBe(true);
     expect(items[0]?.inWorkspace).toBe(true);
-    expect(items[0]?.hostRefId).toBe(LOCAL_HOST_SELECTOR);
-    expect(items[0]?.serverId).toBe("srv_mac");
+    expect(items[1]?.inWorkspace).toBe(false);
   });
 
   it("shows local detected ports when pairedHosts is empty on local view", () => {
@@ -368,20 +389,146 @@ describe("buildDetectedItems", () => {
     expect(items.every((i) => i.isLocalDirect)).toBe(true);
   });
 
-  it("shows only the selected paired host ports when a remote host chip is active", () => {
+  it("shows current remote hostState ports with isLocalDirect=false when viewing a remote host", () => {
     const items = buildDetectedItems({
-      isLocalHostView: true,
-      selectedHostRefId: "ref-gpu",
-      currentHostId: "srv_mac",
-      hostState: localHostState,
+      isLocalHostView: false,
+      selectedHostRefId: "stale-ref",
+      currentHostId: "srv_dev",
+      hostState: {
+        hostId: "linux-dev",
+        hostLabel: "develop",
+        detectedPorts: [makeService(8000, { cwd: "/work/exp" })],
+      },
       pairedHosts,
     });
 
     expect(items).toHaveLength(1);
-    expect(items[0]?.service.port).toBe(6006);
-    expect(items[0]?.hostLabel).toBe("gpu-box");
+    expect(items[0]?.service.port).toBe(8000);
+    expect(items[0]?.hostRefId).toBe("ref-dev");
+    expect(items[0]?.hostLabel).toBe("develop");
     expect(items[0]?.isLocalDirect).toBe(false);
-    expect(items[0]?.serverId).toBe("srv_gpu");
+    expect(items[0]?.serverId).toBe("srv_dev");
+  });
+
+  it("emits empty hostRefId (never __local__) on remote view when no pairedHost matches", () => {
+    const items = buildDetectedItems({
+      isLocalHostView: false,
+      selectedHostRefId: LOCAL_HOST_SELECTOR,
+      currentHostId: "srv_unpaired",
+      hostState: {
+        hostId: "linux-unpaired",
+        hostLabel: "unpaired",
+        detectedPorts: [makeService(8080)],
+      },
+      pairedHosts,
+    });
+
+    expect(items).toHaveLength(1);
+    expect(items[0]?.hostRefId).toBe("");
+    expect(items[0]?.isLocalDirect).toBe(false);
+  });
+});
+
+describe("filterForwardsForHostView", () => {
+  const fwdDev = makeForward({ id: "f1", hostRefId: "ref-dev", hostLabel: "develop", remotePort: 8000 });
+  const fwdGpu = makeForward({ id: "f2", hostRefId: "ref-gpu", hostLabel: "gpu-box", remotePort: 6006 });
+  const fwdEmpty = makeForward({ id: "f3", hostRefId: "", hostLabel: "unknown", remotePort: 9999 });
+  const allForwards = [fwdDev, fwdGpu, fwdEmpty];
+
+  it("shows all forwards hosted on this local machine when isLocalHostView is true", () => {
+    expect(
+      filterForwardsForHostView({
+        isLocalHostView: true,
+        currentRemotePairedHostId: null,
+        forwards: allForwards,
+      }),
+    ).toEqual(allForwards);
+  });
+
+  it("shows only forwards matching currentRemotePairedHostId on remote view", () => {
+    expect(
+      filterForwardsForHostView({
+        isLocalHostView: false,
+        currentRemotePairedHostId: "ref-dev",
+        forwards: allForwards,
+      }),
+    ).toEqual([fwdDev]);
+  });
+
+  it("never leaks forwards when currentRemotePairedHostId is null or empty", () => {
+    expect(
+      filterForwardsForHostView({
+        isLocalHostView: false,
+        currentRemotePairedHostId: null,
+        forwards: allForwards,
+      }),
+    ).toEqual([]);
+
+    expect(
+      filterForwardsForHostView({
+        isLocalHostView: false,
+        currentRemotePairedHostId: "",
+        forwards: allForwards,
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("isPeerRunningLocalController", () => {
+  it("matches exact paseoServerId", () => {
+    expect(
+      isPeerRunningLocalController({
+        peer: { serverId: "srv_mac_123", label: "Different Label" },
+        localCtrlState: { paseoServerId: "srv_mac_123", hostLabel: "MacBook-Local.local" },
+      }),
+    ).toBe(true);
+  });
+
+  it("matches normalized host labels including .local suffix, apostrophes, hyphens, spaces, and case", () => {
+    expect(
+      isPeerRunningLocalController({
+        peer: { serverId: "srv_peer_a", label: "zwpride's MacBook Pro" },
+        localCtrlState: { paseoServerId: null, hostLabel: "zwprides-MacBook-Pro.local" },
+      }),
+    ).toBe(true);
+
+    expect(
+      isPeerRunningLocalController({
+        peer: { serverId: "srv_peer_b", label: "zwprides-MacBook-Pro.local" },
+        localCtrlState: { paseoServerId: "srv_other", hostLabel: "zwpride’s MacBook Pro" },
+      }),
+    ).toBe(true);
+  });
+
+  it("does not match unrelated remote hosts like cl-0 or PJLab", () => {
+    const localCtrlState = {
+      paseoServerId: "srv_mac_123",
+      hostLabel: "zwprides-MacBook-Pro.local",
+    };
+    expect(
+      isPeerRunningLocalController({
+        peer: { serverId: "srv_cl0", label: "cl-0" },
+        localCtrlState,
+      }),
+    ).toBe(false);
+    expect(
+      isPeerRunningLocalController({
+        peer: { serverId: "srv_pjlab", label: "PJLab" },
+        localCtrlState,
+      }),
+    ).toBe(false);
+    expect(
+      isPeerRunningLocalController({
+        peer: { serverId: "srv_cl0", label: "cl-0" },
+        localCtrlState: null,
+      }),
+    ).toBe(false);
+    expect(
+      isPeerRunningLocalController({
+        peer: { serverId: "srv_sym", label: "---" },
+        localCtrlState: { paseoServerId: null, hostLabel: "..." },
+      }),
+    ).toBe(false);
   });
 });
 
@@ -497,6 +644,7 @@ describe("utility helpers", () => {
     expect(parsePortsSlashArgs("70000")).toEqual({});
     expect(formatErrorMessage(new Error("boom"))).toBe("boom");
     expect(formatErrorMessage("", "fallback")).toBe("fallback");
+    expect(MAC_INSTALL_CMD).toBe("paseo plugin add git:zwpride/paseo-portal");
   });
 });
 
