@@ -26,11 +26,18 @@ import {
   AutoConnectBundleSchema,
   PORTAL_AUTO_DISCOVERY_METADATA_KEY,
   type AutoConnectBundle,
+  type DetectedPortService,
   type ForwardEntryState,
   type PortalFullState,
   type PortVisibility,
   type TransportKind,
 } from "../shared/types.js";
+import {
+  ConnectionModeModal,
+  ExternalBrowserModal,
+  discoverLocalControllerQuick,
+  type ExternalBrowserTarget,
+} from "./external-browser-modal.js";
 import { messages } from "./messages.js";
 import {
   LOCAL_HOST_SELECTOR,
@@ -40,13 +47,19 @@ import {
   normalizeLocalPath,
   resolveBuiltinWebTarget,
   resolveLocalHostSelection,
+  resolveTailscaleDirectUrl,
   type BuiltinWebTarget,
   type WorkspaceIndex,
 } from "./portal-helpers.js";
 import { PortalWebViewer, type WebViewerTabItem } from "./web-viewer.js";
 
-const LOCAL_CONTROLLER_PORT_START = 18765;
-const LOCAL_CONTROLLER_PORT_END = 18774;
+function getBindScope(svc: DetectedPortService): "loopback" | "network" | undefined {
+  return (svc as DetectedPortService & { bindScope?: "loopback" | "network" }).bindScope;
+}
+
+function getTailscaleIp(state: PortalFullState | null): string | null {
+  return (state as (PortalFullState & { tailscaleIp?: string | null }) | null)?.tailscaleIp ?? null;
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -211,25 +224,6 @@ function unwrapLocalState(payload: PortalFullState | { state: PortalFullState })
   return payload as PortalFullState;
 }
 
-async function discoverLocalController(): Promise<{ port: number; state: PortalFullState } | null> {
-  const ports: number[] = [];
-  for (let p = LOCAL_CONTROLLER_PORT_START; p <= LOCAL_CONTROLLER_PORT_END; p++) {
-    ports.push(p);
-  }
-  const results = await Promise.allSettled(
-    ports.map(async (port) => {
-      const state = await fetchLocalJson<PortalFullState>(port, "/portal-local/v1/state", {}, 400);
-      return { port, state };
-    }),
-  );
-  for (const r of results) {
-    if (r.status === "fulfilled" && r.value.state?.hostId) {
-      return r.value;
-    }
-  }
-  return null;
-}
-
 function buildWorkspaceIndex(
   entries: ReadonlyArray<{ id: string; workspaceDirectory?: string | null }>,
 ): WorkspaceIndex | null {
@@ -329,6 +323,16 @@ export function PortalPortsView({
   const [editLocalPort, setEditLocalPort] = useState("0");
   const [editAutoForward, setEditAutoForward] = useState(false);
   const [bridgeSession, setBridgeSession] = useState<{ hostRefId: string; sessionId: string } | null>(null);
+  const [expandedMenuKey, setExpandedMenuKey] = useState<string | null>(null);
+  const [extModalOpen, setExtModalOpen] = useState(false);
+  const [extModalTarget, setExtModalTarget] = useState<ExternalBrowserTarget | null>(null);
+  const [extModalContext, setExtModalContext] = useState<{
+    hostRefId?: string;
+    serverId?: string | null;
+    cwd?: string;
+    workspaceId?: string;
+  } | null>(null);
+  const [modeModalOpen, setModeModalOpen] = useState(false);
 
   const seenPortsRef = useRef<Set<string> | null>(null);
   const lastAppliedRevisionRef = useRef<number | undefined>(undefined);
@@ -352,7 +356,7 @@ export function PortalPortsView({
   const openBrowser = navigation?.openBrowser;
 
   const checkLocal = useCallback(async () => {
-    const found = await discoverLocalController();
+    const found = await discoverLocalControllerQuick(400);
     setLocalCtrl(found);
     return found;
   }, []);
@@ -871,6 +875,129 @@ export function PortalPortsView({
     ],
   );
 
+  const handleSmartExternalBrowser = useCallback(
+    async (input: {
+      port: number;
+      path: string;
+      label?: string;
+      bindScope?: "loopback" | "network";
+      hostRefId?: string;
+      serverId?: string | null;
+      cwd?: string;
+      workspaceId?: string;
+      localOnly?: boolean;
+      loadingKey?: string;
+      existingOpenUrl?: string | null;
+    }) => {
+      if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) {
+        toast.error(t("quick.invalidPort"));
+        return;
+      }
+      const cleanPath = normalizeLocalPath(input.path);
+      const key = input.loadingKey ?? `ext:${input.port}`;
+      const useLocalDirect =
+        input.localOnly ||
+        input.hostRefId === LOCAL_HOST_SELECTOR ||
+        (isLocalHostView && !input.hostRefId && selectedHostRefId === LOCAL_HOST_SELECTOR);
+
+      if (useLocalDirect) {
+        setOpeningKey(key);
+        try {
+          await handleOpenExternal(`http://127.0.0.1:${input.port}${cleanPath}`, {
+            showUrlToast: true,
+          });
+        } finally {
+          setOpeningKey((cur) => (cur === key ? null : cur));
+        }
+        return;
+      }
+
+      if (input.existingOpenUrl && (isLocalHostView || localCtrl)) {
+        await handleOpenExternal(input.existingOpenUrl, { showUrlToast: true });
+        return;
+      }
+
+      if (isLocalHostView || localCtrl) {
+        await handleOpen({
+          hostRefId: input.hostRefId,
+          port: input.port,
+          path: cleanPath,
+          name: input.label,
+          loadingKey: key,
+        });
+        return;
+      }
+
+      setOpeningKey(key);
+      try {
+        const found = await checkLocal();
+        if (found) {
+          await openViaLocalController(found, {
+            hostRefId: input.hostRefId,
+            port: input.port,
+            path: cleanPath,
+            name: input.label,
+          });
+        } else {
+          setExtModalTarget({
+            port: input.port,
+            path: cleanPath,
+            label: input.label,
+            bindScope: input.bindScope,
+          });
+          setExtModalContext({
+            hostRefId: input.hostRefId,
+            serverId: input.serverId,
+            cwd: input.cwd,
+            workspaceId: input.workspaceId,
+          });
+          setExtModalOpen(true);
+        }
+      } catch (err) {
+        toast.error(formatErrorMessage(err));
+      } finally {
+        setOpeningKey((cur) => (cur === key ? null : cur));
+      }
+    },
+    [
+      checkLocal,
+      handleOpen,
+      handleOpenExternal,
+      isLocalHostView,
+      localCtrl,
+      openViaLocalController,
+      selectedHostRefId,
+      t,
+      toast,
+    ],
+  );
+
+  const handleExtModalDetected = useCallback(
+    async (found: { port: number; state: PortalFullState }) => {
+      setLocalCtrl(found);
+      if (extModalTarget) {
+        try {
+          await openViaLocalController(found, {
+            hostRefId: extModalContext?.hostRefId,
+            port: extModalTarget.port,
+            path: extModalTarget.path,
+            name: extModalTarget.label,
+          });
+        } catch (err) {
+          toast.error(formatErrorMessage(err));
+        }
+      }
+    },
+    [extModalContext, extModalTarget, openViaLocalController, toast],
+  );
+
+  const handleModeModalDetected = useCallback(
+    (found: { port: number; state: PortalFullState }) => {
+      setLocalCtrl(found);
+    },
+    [],
+  );
+
   const handleToggleVisibility = useCallback(
     async (fwd: ForwardEntryState) => {
       const nextVis: PortVisibility = fwd.visibility === "lan" ? "private" : "lan";
@@ -1225,6 +1352,24 @@ export function PortalPortsView({
   const autoForwardOn = Boolean((controllerState ?? hostState)?.settings.autoForwardNewPorts);
   const canForwardExternally = isLocalHostView || Boolean(localCtrl);
   const activeWebTab = webTabs.find((tab) => tab.id === activeWebTabId) ?? webTabs[0] ?? null;
+  const hostTailscaleIp = getTailscaleIp(hostState);
+  const currentPairedHost = useMemo(() => {
+    if (!controllerState) return null;
+    if (isLocalHostView) {
+      return controllerState.pairedHosts.find((h) => h.id === selectedHostRefId) ?? null;
+    }
+    if (hostState) {
+      return controllerState.pairedHosts.find((h) => h.hostId === hostState.hostId) ?? null;
+    }
+    return null;
+  }, [controllerState, hostState, isLocalHostView, selectedHostRefId]);
+  const extBuiltinTarget = extModalTarget
+    ? computeBuiltinWebTarget(extModalTarget.port, extModalTarget.path, {
+        serverId: extModalContext?.serverId,
+        cwd: extModalContext?.cwd,
+        workspaceId: extModalContext?.workspaceId,
+      })
+    : null;
 
   const renderTelemetry = (fwd: ForwardEntryState) => {
     const parts: string[] = [];
@@ -1275,6 +1420,52 @@ export function PortalPortsView({
           sessionId={bridgeSession.sessionId}
         />
       ) : null}
+
+      {/* Smart External Browser modal */}
+      <ExternalBrowserModal
+        open={extModalOpen}
+        onOpenChange={(open) => {
+          setExtModalOpen(open);
+          if (!open) {
+            setExtModalTarget(null);
+            setExtModalContext(null);
+          }
+        }}
+        target={extModalTarget}
+        hostLabel={host.label}
+        tailscaleIp={hostTailscaleIp}
+        theme={theme}
+        onDetectedLocalController={handleExtModalDetected}
+        onOpenPreview={(tgt) => openInEnhancedWeb(tgt.port, tgt.path, tgt.label)}
+        onOpenDesktopTab={
+          extBuiltinTarget ? () => handleOpenBuiltinTarget(extBuiltinTarget) : undefined
+        }
+      />
+
+      {/* Connection Mode status modal */}
+      <ConnectionModeModal
+        open={modeModalOpen}
+        onOpenChange={setModeModalOpen}
+        connected={canForwardExternally}
+        hostLabel={isLocalHostView && currentPairedHost ? currentPairedHost.label : host.label}
+        localLabel={
+          isLocalHostView
+            ? (hostState?.hostLabel ?? host.label)
+            : localCtrl
+              ? `${localCtrl.state.hostLabel} (:${localCtrl.port})`
+              : null
+        }
+        activeTransportLabel={
+          currentPairedHost?.activeTransport
+            ? transportLabel(currentPairedHost.activeTransport)
+            : isLocalHostView
+              ? t("quick.localHostPrefix")
+              : null
+        }
+        tailscaleIp={hostTailscaleIp}
+        theme={theme}
+        onDetectedLocalController={handleModeModalDetected}
+      />
 
       {/* Edit port modal */}
       <Modal
@@ -1348,6 +1539,51 @@ export function PortalPortsView({
             <Text style={styles.muted}>· {host.label}</Text>
           </View>
           <View style={styles.row}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                canForwardExternally ? t("modeModal.titleConnected") : t("modeModal.titlePreview")
+              }
+              onPress={() => setModeModalOpen(true)}
+              style={(pressState) => {
+                const { pressed, hovered } = pressState as { pressed: boolean; hovered?: boolean };
+                return {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 6,
+                  paddingHorizontal: 9,
+                  paddingVertical: 4,
+                  borderRadius: 999,
+                  borderWidth: 1,
+                  borderColor: canForwardExternally
+                    ? colors.statusSuccess
+                    : hovered
+                      ? colors.accent
+                      : colors.border,
+                  backgroundColor: colors.surface1,
+                  opacity: pressed ? 0.72 : hovered ? 0.92 : 1,
+                  ...({ cursor: "pointer" } as ViewStyle),
+                };
+              }}
+            >
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor: canForwardExternally ? colors.statusSuccess : colors.accent,
+                }}
+              />
+              <Text
+                style={{
+                  color: canForwardExternally ? colors.statusSuccess : colors.foregroundMuted,
+                  fontSize: 11,
+                  fontWeight: "600",
+                }}
+              >
+                {canForwardExternally ? t("modeModal.titleConnected") : t("modeModal.titlePreview")}
+              </Text>
+            </Pressable>
             {webTabs.length > 0 ? (
               <ActionButton
                 label={`${t("quick.backToWeb")} (${webTabs.length})`}
@@ -1469,23 +1705,30 @@ export function PortalPortsView({
                   colors={colors}
                 />
               ) : null}
-              {canForwardExternally ? (
-                <ActionButton
-                  label={t("quick.openBrowserButton")}
-                  loading={openingKey === "quick"}
-                  loadingLabel={t("quick.opening")}
-                  disabled={!portText.trim()}
-                  onPress={() =>
-                    void handleOpen({
-                      port: Number(portText.trim()),
-                      path: normalizeLocalPath(pathText),
-                      loadingKey: "quick",
-                      localOnly: isLocalDirectSelected,
-                    })
+              <ActionButton
+                label={t("row.externalBrowser")}
+                loading={openingKey === "quick"}
+                loadingLabel={t("quick.opening")}
+                disabled={!portText.trim()}
+                onPress={() => {
+                  const p = Number(portText.trim());
+                  if (!Number.isInteger(p) || p < 1 || p > 65535) {
+                    toast.error(t("quick.invalidPort"));
+                    return;
                   }
-                  colors={colors}
-                />
-              ) : null}
+                  const cleanP = normalizeLocalPath(pathText);
+                  const matchedSvc = visibleDetected.find((item) => item.service.port === p)?.service;
+                  void handleSmartExternalBrowser({
+                    port: p,
+                    path: cleanP,
+                    label: matchedSvc?.label,
+                    bindScope: matchedSvc ? getBindScope(matchedSvc) : undefined,
+                    loadingKey: "quick",
+                    localOnly: isLocalDirectSelected,
+                  });
+                }}
+                colors={colors}
+              />
             </View>
           </View>
         </View>
@@ -1504,7 +1747,15 @@ export function PortalPortsView({
                       (f) => f.remotePort === service.port && f.enabled && (!hostRefId || f.hostRefId === hostRefId),
                     );
                 const localDirectUrl = `http://127.0.0.1:${service.port}${normalizeLocalPath(service.defaultPath)}`;
+                const rowKey = `${hostRefId || hostLabel}:${service.port}`;
                 const rowOpenKey = `${hostKey}:${service.port}`;
+                const bindScope = getBindScope(service);
+                const tailscaleDirectUrl = resolveTailscaleDirectUrl({
+                  tailscaleIp: hostTailscaleIp,
+                  bindScope,
+                  port: service.port,
+                  path: service.defaultPath,
+                });
                 const builtinTarget = computeBuiltinWebTarget(service.port, service.defaultPath, {
                   serverId,
                   cwd: service.cwd,
@@ -1517,15 +1768,21 @@ export function PortalPortsView({
                       ? service.protocol.toUpperCase()
                       : "";
                 const activeLinkHref = existingFwd?.openUrl ?? existingFwd?.copyUrl ?? null;
+                const isMenuExpanded = expandedMenuKey === rowKey;
+                const copyableUrl = isLocalDirect
+                  ? localDirectUrl
+                  : existingFwd?.copyUrl ?? tailscaleDirectUrl ?? localDirectUrl;
+                const statusDotColor =
+                  existingFwd?.status === "active"
+                    ? colors.statusSuccess
+                    : service.httpStatus && service.httpStatus < 400
+                      ? colors.accent
+                      : colors.foregroundMuted;
 
                 return (
                   <View
-                    key={`${hostRefId || hostLabel}:${service.port}`}
+                    key={rowKey}
                     style={{
-                      flexDirection: "row",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      flexWrap: "wrap",
                       padding: 10,
                       borderRadius: 8,
                       borderWidth: 1,
@@ -1539,212 +1796,294 @@ export function PortalPortsView({
                       gap: 8,
                     }}
                   >
-                    <View style={{ flex: 1, minWidth: 180, gap: 3 }}>
-                      <View style={styles.row}>
-                        <Text style={{ color: colors.accent, fontWeight: "700", fontSize: 13 }}>
-                          :{service.port}
-                        </Text>
-                        <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 13 }}>
-                          {service.label}
-                        </Text>
-                        {protoText ? (
-                          <View style={styles.badge}>
-                            <Text
-                              style={{
-                                color:
-                                  service.httpStatus && service.httpStatus < 400
-                                    ? colors.statusSuccess
-                                    : colors.foregroundMuted,
-                                fontSize: 10,
-                                fontWeight: "600",
-                              }}
-                            >
-                              {protoText}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {inWorkspace ? (
-                          <View style={styles.badge}>
-                            <Text style={{ color: colors.accent, fontSize: 10, fontWeight: "600" }}>
-                              {t("detected.workspaceBadge")}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {service.source === "agent" ? (
-                          <View style={styles.badge}>
-                            <Text style={{ color: colors.accent, fontSize: 10, fontWeight: "600" }}>
-                              {t("detected.agentBadge")}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {service.autoForward ? (
-                          <View style={styles.badge}>
-                            <Text style={{ color: colors.foregroundMuted, fontSize: 10, fontWeight: "600" }}>
-                              {t("detected.autoBadge")}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                      <Text style={styles.muted}>
-                        {hostLabel} · {service.processName} · {service.defaultPath}
-                        {service.pageTitle && service.pageTitle !== service.label ? ` · "${service.pageTitle}"` : ""}
-                      </Text>
-                      {existingFwd?.copyUrl && activeLinkHref ? (
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: 8,
+                      }}
+                    >
+                      <View style={{ flex: 1, minWidth: 180, gap: 3 }}>
                         <View style={styles.row}>
-                          <Text style={styles.muted}>{t("detected.forwardedPrefix")}:</Text>
+                          <View
+                            style={{
+                              width: 7,
+                              height: 7,
+                              borderRadius: 4,
+                              backgroundColor: statusDotColor,
+                            }}
+                          />
+                          <Text style={{ color: colors.accent, fontWeight: "700", fontSize: 13 }}>
+                            :{service.port}
+                          </Text>
+                          <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 13 }}>
+                            {service.label}
+                          </Text>
+                          {protoText ? (
+                            <View style={styles.badge}>
+                              <Text
+                                style={{
+                                  color:
+                                    service.httpStatus && service.httpStatus < 400
+                                      ? colors.statusSuccess
+                                      : colors.foregroundMuted,
+                                  fontSize: 10,
+                                  fontWeight: "600",
+                                }}
+                              >
+                                {protoText}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {inWorkspace ? (
+                            <View style={styles.badge}>
+                              <Text style={{ color: colors.accent, fontSize: 10, fontWeight: "600" }}>
+                                {t("detected.workspaceBadge")}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {bindScope === "network" ? (
+                            <View style={styles.badge}>
+                              <Text style={{ color: colors.foregroundMuted, fontSize: 10, fontWeight: "600" }}>
+                                {t("row.networkBadge")}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {service.source === "agent" ? (
+                            <View style={styles.badge}>
+                              <Text style={{ color: colors.accent, fontSize: 10, fontWeight: "600" }}>
+                                {t("detected.agentBadge")}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {service.autoForward ? (
+                            <View style={styles.badge}>
+                              <Text style={{ color: colors.foregroundMuted, fontSize: 10, fontWeight: "600" }}>
+                                {t("detected.autoBadge")}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text style={styles.muted}>
+                          {service.processName} · {service.defaultPath}
+                          {isLocalHostView && !isLocalDirect ? ` · ${hostLabel}` : ""}
+                          {service.pageTitle && service.pageTitle !== service.label
+                            ? ` · "${service.pageTitle}"`
+                            : ""}
+                        </Text>
+                        {existingFwd?.copyUrl && activeLinkHref ? (
+                          <View style={styles.row}>
+                            <Text style={styles.muted}>{t("detected.forwardedPrefix")}:</Text>
+                            <ExternalLink
+                              href={activeLinkHref}
+                              accessibilityLabel={existingFwd.copyUrl}
+                              onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
+                            >
+                              <Text selectable style={{ color: colors.accent, fontSize: 11, textDecorationLine: "underline" }}>
+                                {existingFwd.copyUrl}
+                              </Text>
+                            </ExternalLink>
+                            {renderTelemetry(existingFwd) ? (
+                              <Text style={styles.muted}>({renderTelemetry(existingFwd)})</Text>
+                            ) : null}
+                          </View>
+                        ) : isLocalDirect ? (
                           <ExternalLink
-                            href={activeLinkHref}
-                            accessibilityLabel={existingFwd.copyUrl}
+                            href={localDirectUrl}
+                            accessibilityLabel={localDirectUrl}
                             onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
                           >
                             <Text selectable style={{ color: colors.accent, fontSize: 11, textDecorationLine: "underline" }}>
-                              {existingFwd.copyUrl}
+                              {localDirectUrl}
                             </Text>
                           </ExternalLink>
-                          {renderTelemetry(existingFwd) ? (
-                            <Text style={styles.muted}>({renderTelemetry(existingFwd)})</Text>
-                          ) : null}
-                        </View>
-                      ) : isLocalDirect ? (
-                        <ExternalLink
-                          href={localDirectUrl}
-                          accessibilityLabel={localDirectUrl}
-                          onError={(err) => toast.error(formatErrorMessage(err, t("detected.openFailed")))}
-                        >
-                          <Text selectable style={{ color: colors.accent, fontSize: 11, textDecorationLine: "underline" }}>
-                            {localDirectUrl}
-                          </Text>
-                        </ExternalLink>
-                      ) : null}
-                    </View>
-                    <View style={styles.row}>
-                      <ActionButton
-                        label={t("detected.open")}
-                        primary
-                        subtle
-                        onPress={() =>
-                          openInEnhancedWeb(service.port, service.defaultPath, service.label)
-                        }
-                        colors={colors}
-                      />
-                      {onOpenWebBeside ? (
-                        <ActionButton
-                          label={t("detected.openBeside")}
-                          subtle
-                          onPress={() =>
-                            onOpenWebBeside(service.port, service.defaultPath, service.label)
-                          }
-                          colors={colors}
-                        />
-                      ) : null}
-                      {builtinTarget ? (
-                        <ActionButton
-                          label={t("detected.openBuiltinWeb")}
-                          subtle
-                          onPress={() => handleOpenBuiltinTarget(builtinTarget)}
-                          colors={colors}
-                        />
-                      ) : null}
-                      {isLocalDirect ? (
-                        <ActionButton
-                          label={t("detected.openBrowser")}
-                          subtle
-                          loading={openingKey === rowOpenKey}
-                          loadingLabel={t("quick.opening")}
-                          onPress={() =>
-                            void handleOpen({
-                              hostRefId: LOCAL_HOST_SELECTOR,
-                              port: service.port,
-                              path: service.defaultPath,
-                              name: service.label,
-                              loadingKey: rowOpenKey,
-                              localOnly: true,
-                            })
-                          }
-                          colors={colors}
-                        />
-                      ) : canForwardExternally ? (
-                        existingFwd?.openUrl ? (
+                        ) : null}
+                      </View>
+
+                      <View style={styles.row}>
+                        {onOpenWebBeside ? (
                           <ActionButton
-                            label={t("detected.openBrowser")}
+                            label={t("row.previewSplit")}
+                            primary
                             subtle
-                            onPress={() => void handleOpenExternal(existingFwd.openUrl!, { showUrlToast: true })}
+                            onPress={() =>
+                              onOpenWebBeside(service.port, service.defaultPath, service.label)
+                            }
                             colors={colors}
                           />
                         ) : (
                           <ActionButton
-                            label={t("detected.openBrowser")}
+                            label={t("row.preview")}
+                            primary
                             subtle
-                            loading={openingKey === rowOpenKey}
-                            loadingLabel={t("quick.opening")}
                             onPress={() =>
-                              void handleOpen({
-                                hostRefId: hostRefId || undefined,
-                                port: service.port,
-                                path: service.defaultPath,
-                                name: service.label,
-                                loadingKey: rowOpenKey,
-                              })
+                              openInEnhancedWeb(service.port, service.defaultPath, service.label)
                             }
                             colors={colors}
                           />
-                        )
-                      ) : null}
-                      {isLocalDirect ? (
+                        )}
                         <ActionButton
-                          label={t("forwards.copy")}
+                          label={t("row.externalBrowser")}
                           subtle
-                          onPress={() => void handleCopy(localDirectUrl, t("forwards.copied"))}
-                          colors={colors}
-                        />
-                      ) : existingFwd?.copyUrl ? (
-                        <ActionButton
-                          label={t("forwards.copy")}
-                          subtle
-                          onPress={() => void handleCopy(existingFwd.copyUrl!, t("forwards.copied"))}
-                          colors={colors}
-                        />
-                      ) : null}
-                      <ActionButton
-                        label={t("detected.edit")}
-                        subtle
-                        onPress={() =>
-                          openEditModal({
-                            port: service.port,
-                            hostKey,
-                            hostRefId: isLocalDirect ? undefined : hostRefId || undefined,
-                            forwardId: existingFwd?.id,
-                            label: existingFwd?.name ?? service.label,
-                            defaultPath: existingFwd?.defaultPath ?? service.defaultPath,
-                            preferredLocalPort: existingFwd?.preferredLocalPort ?? 0,
-                            autoForward: Boolean(service.autoForward),
-                            isLocalDirect,
-                          })
-                        }
-                        colors={colors}
-                      />
-                      {existingFwd ? (
-                        <ActionButton
-                          label={t("forwards.stop")}
-                          loading={actionKey === `stop:${existingFwd.id}`}
-                          subtle
-                          onPress={() => void handleStop(existingFwd.id)}
-                          colors={colors}
-                        />
-                      ) : (
-                        <ActionButton
-                          label={t("detected.ignore")}
-                          loading={actionKey === `attr:${hostKey}:${service.port}`}
-                          subtle
+                          loading={openingKey === rowOpenKey}
+                          loadingLabel={t("quick.opening")}
                           onPress={() =>
-                            void handleSetPortAttr({ hostKey, port: service.port, ignored: true }).then((ok) => {
-                              if (ok) toast.show(t("detected.ignoredToast"), { variant: "info" });
+                            void handleSmartExternalBrowser({
+                              port: service.port,
+                              path: service.defaultPath,
+                              label: service.label,
+                              bindScope,
+                              hostRefId: isLocalDirect ? LOCAL_HOST_SELECTOR : hostRefId || undefined,
+                              serverId,
+                              cwd: service.cwd,
+                              workspaceId: service.workspaceId,
+                              localOnly: isLocalDirect,
+                              loadingKey: rowOpenKey,
+                              existingOpenUrl: existingFwd?.openUrl ?? null,
                             })
                           }
                           colors={colors}
                         />
-                      )}
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={t("row.more")}
+                          accessibilityState={{ expanded: isMenuExpanded }}
+                          onPress={() => setExpandedMenuKey((cur) => (cur === rowKey ? null : rowKey))}
+                          style={(pressState) => {
+                            const { pressed, hovered } = pressState as { pressed: boolean; hovered?: boolean };
+                            return {
+                              paddingHorizontal: 8,
+                              paddingVertical: 5,
+                              borderRadius: 6,
+                              borderWidth: 1,
+                              borderColor: isMenuExpanded || hovered ? colors.accent : colors.border,
+                              backgroundColor: isMenuExpanded || hovered ? colors.surface2 : colors.surface1,
+                              opacity: pressed ? 0.72 : 1,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              ...({ cursor: "pointer" } as ViewStyle),
+                            };
+                          }}
+                        >
+                          <Text style={{ color: colors.foreground, fontSize: 11, fontWeight: "700" }}>⋯</Text>
+                        </Pressable>
+                      </View>
                     </View>
+
+                    {isMenuExpanded ? (
+                      <View
+                        style={[
+                          styles.row,
+                          {
+                            borderTopWidth: 1,
+                            borderTopColor: colors.border,
+                            paddingTop: 8,
+                          },
+                        ]}
+                      >
+                        {onOpenWebBeside ? (
+                          <ActionButton
+                            label={t("row.openInTab")}
+                            subtle
+                            onPress={() => {
+                              setExpandedMenuKey(null);
+                              openInEnhancedWeb(service.port, service.defaultPath, service.label);
+                            }}
+                            colors={colors}
+                          />
+                        ) : null}
+                        {builtinTarget ? (
+                          <ActionButton
+                            label={t("detected.openBuiltinWeb")}
+                            subtle
+                            onPress={() => {
+                              setExpandedMenuKey(null);
+                              handleOpenBuiltinTarget(builtinTarget);
+                            }}
+                            colors={colors}
+                          />
+                        ) : null}
+                        <ActionButton
+                          label={t("forwards.copy")}
+                          subtle
+                          onPress={() => {
+                            setExpandedMenuKey(null);
+                            void handleCopy(copyableUrl, t("forwards.copied"));
+                          }}
+                          colors={colors}
+                        />
+                        {existingFwd?.enabled ? (
+                          <ActionButton
+                            label={
+                              existingFwd.visibility === "lan"
+                                ? t("forwards.visibilityPrivate")
+                                : t("forwards.visibilityLan")
+                            }
+                            loading={actionKey === `vis:${existingFwd.id}`}
+                            subtle
+                            onPress={() => void handleToggleVisibility(existingFwd)}
+                            colors={colors}
+                          />
+                        ) : null}
+                        {existingFwd?.lanShareUrl ? (
+                          <ActionButton
+                            label={t("forwards.copyLan")}
+                            subtle
+                            onPress={() => {
+                              setExpandedMenuKey(null);
+                              void handleCopy(existingFwd.lanShareUrl!, t("forwards.copiedLan"));
+                            }}
+                            colors={colors}
+                          />
+                        ) : null}
+                        <ActionButton
+                          label={t("detected.edit")}
+                          subtle
+                          onPress={() => {
+                            setExpandedMenuKey(null);
+                            openEditModal({
+                              port: service.port,
+                              hostKey,
+                              hostRefId: isLocalDirect ? undefined : hostRefId || undefined,
+                              forwardId: existingFwd?.id,
+                              label: existingFwd?.name ?? service.label,
+                              defaultPath: existingFwd?.defaultPath ?? service.defaultPath,
+                              preferredLocalPort: existingFwd?.preferredLocalPort ?? 0,
+                              autoForward: Boolean(service.autoForward),
+                              isLocalDirect,
+                            });
+                          }}
+                          colors={colors}
+                        />
+                        {existingFwd ? (
+                          <ActionButton
+                            label={t("forwards.stop")}
+                            loading={actionKey === `stop:${existingFwd.id}`}
+                            subtle
+                            onPress={() => {
+                              setExpandedMenuKey(null);
+                              void handleStop(existingFwd.id);
+                            }}
+                            colors={colors}
+                          />
+                        ) : (
+                          <ActionButton
+                            label={t("detected.ignore")}
+                            loading={actionKey === `attr:${hostKey}:${service.port}`}
+                            subtle
+                            onPress={() => {
+                              setExpandedMenuKey(null);
+                              void handleSetPortAttr({ hostKey, port: service.port, ignored: true }).then((ok) => {
+                                if (ok) toast.show(t("detected.ignoredToast"), { variant: "info" });
+                              });
+                            }}
+                            colors={colors}
+                          />
+                        )}
+                      </View>
+                    ) : null}
                   </View>
                 );
               })}

@@ -1055,12 +1055,42 @@ export function PortalWebWorkspacePanel(
   props: PluginWorkspacePanelProps<{ port: number; path?: string; title?: string }>,
 ) {
   const { port, path, title } = props.params;
+  const setTitle = props.tab?.setTitle;
+  const safeSetTitle = useCallback(
+    (next: string | null) => {
+      if (typeof setTitle === "function") {
+        setTitle(next);
+      }
+    },
+    [setTitle],
+  );
+
+  useEffect(() => {
+    const initialLabel = title?.trim() || path?.trim() || "Web";
+    safeSetTitle(`:${port} ${initialLabel}`);
+  }, [path, port, safeSetTitle, title]);
+
+  useEffect(() => {
+    return () => {
+      safeSetTitle(null);
+    };
+  }, [safeSetTitle]);
+
+  const handlePageLoaded = useCallback(
+    (info: { port: number; path: string; title: string }) => {
+      const label = info.title?.trim() || info.path?.trim() || "Web";
+      safeSetTitle(`:${info.port} ${label}`);
+    },
+    [safeSetTitle],
+  );
+
   return (
     <PortalWebViewer
       theme={props.theme}
       port={port}
       initialPath={path ?? "/"}
       initialTitle={title}
+      onPageLoaded={handlePageLoaded}
       compact={props.layout.compact}
     />
   );

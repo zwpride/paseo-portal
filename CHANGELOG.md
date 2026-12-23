@@ -4,6 +4,26 @@ All notable changes to **Paseo Portal** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-23
+
+Refined workspace entry points, independent per-port split preview tabs, smart External Browser guidance (with optional Tailscale direct open), Connection Mode status pill, and low-density row actions.
+
+### Added
+- **Smart External Browser modal & Connection Mode modal (`client/external-browser-modal.tsx`)**:
+  - Live `discoverLocalControllerQuick` probe across `127.0.0.1:18765-18774` with automatic 1.5s polling while open; launches forwarding and closes automatically once a local Mac Portal controller is detected.
+  - 2-step GUI install guide (`Settings → Plugins` → switch host to Mac & install Portal) paired with a compact inline CLI command (`paseo plugin install git:zwpride/paseo-portal`) and 1-click copy.
+  - Optional **Tailscale Direct** action card when `tailscaleIp` is present and the service binds on the network (`bindScope === "network"`), or a quiet 1-line note explaining loopback-only (`127.0.0.1`) binding.
+  - Clickable top-right **Mode Status Pill** in the Portal console header opening `ConnectionModeModal` (`In-App Preview Mode` vs `Local Forwarding Ready`) with host/local/transport/Tailscale details.
+- **Workspace Header popover, independent per-port tabs & chat footer bar**:
+  - Workspace header **Ports** popover grouping current-workspace services ahead of other running services with quick open and console jump.
+  - Independent per-port split preview tabs inside the workspace panel.
+  - Lightweight chat footer bar highlighting newly detected services with Split Preview, `↗ Browser`, and Dismiss actions.
+- **Helpers & tests**: added `groupDetectedPortsForWorkspace` and `resolveTailscaleDirectUrl` in `client/portal-helpers.ts` with unit tests in `tests/client-ui-interactions.test.tsx`.
+
+### Changed
+- **Low-density VS Code / Linear row layout (`client/portal-screen.tsx`)**: each detected service row shows status dot, `:port`, label, compact badges (including `0.0.0.0` for network-bound services), and exactly 3 right-side controls: primary **Split Preview** / **Preview**, always-visible **`↗ Browser`**, and expandable **`⋯`** menu inside the row card (`Open in Tab`, `Desktop Tab`, `Copy URL`, `LAN`/`Private`, `Copy LAN URL`, `Edit`, `Stop`/`Ignore`).
+- **Version bump**: synchronized `1.2.0` across `package.json` and `package-lock.json`.
+
 ## [1.1.0] - 2026-12-23
 
 Single-install architecture: install **once** on the remote host and open remote web apps directly inside Paseo Web (`app.paseo.sh`), Desktop, and Mobile with an Enhanced Web Viewer — zero second install on Mac required.

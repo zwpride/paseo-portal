@@ -5,12 +5,14 @@ import {
   LOCAL_HOST_SELECTOR,
   buildDetectedItems,
   formatErrorMessage,
+  groupDetectedPortsForWorkspace,
   invokeOpenBrowserSafely,
   matchWorkspaceCwd,
   normalizeLocalPath,
   parsePortsSlashArgs,
   resolveBuiltinWebTarget,
   resolveLocalHostSelection,
+  resolveTailscaleDirectUrl,
 } from "../client/portal-helpers.js";
 import type { DetectedPortService } from "../shared/types.js";
 
@@ -380,6 +382,107 @@ describe("buildDetectedItems", () => {
     expect(items[0]?.hostLabel).toBe("gpu-box");
     expect(items[0]?.isLocalDirect).toBe(false);
     expect(items[0]?.serverId).toBe("srv_gpu");
+  });
+});
+
+describe("groupDetectedPortsForWorkspace", () => {
+  it("filters ignored ports, sorts ascending, and separates workspace vs other global ports", () => {
+    const ports = [
+      makeService(9000, { cwd: "/other/service" }),
+      makeService(8080, { cwd: "/work/app/sub" }),
+      makeService(3000, { cwd: "/work/app", ignored: true }),
+      makeService(5173, { cwd: "/work/app-2" }),
+      makeService(4000, { cwd: "/work/app" }),
+      makeService(7000),
+    ];
+
+    const grouped = groupDetectedPortsForWorkspace(ports, "/work/app/");
+    expect(grouped.workspacePorts.map((p) => p.port)).toEqual([4000, 8080]);
+    expect(grouped.otherPorts.map((p) => p.port)).toEqual([5173, 7000, 9000]);
+  });
+
+  it("puts all non-ignored ports in otherPorts when workspaceDir is missing", () => {
+    const ports = [
+      makeService(8000),
+      makeService(3000, { ignored: true }),
+      makeService(5000),
+    ];
+    const grouped = groupDetectedPortsForWorkspace(ports, null);
+    expect(grouped.workspacePorts).toEqual([]);
+    expect(grouped.otherPorts.map((p) => p.port)).toEqual([5000, 8000]);
+  });
+});
+
+describe("resolveTailscaleDirectUrl", () => {
+  it("returns direct URL only when tailscaleIp is non-empty and bindScope is network", () => {
+    expect(
+      resolveTailscaleDirectUrl({
+        tailscaleIp: "100.64.12.34",
+        bindScope: "network",
+        port: 8000,
+        path: "report/",
+      }),
+    ).toBe("http://100.64.12.34:8000/report/");
+
+    expect(
+      resolveTailscaleDirectUrl({
+        tailscaleIp: " 100.64.12.34 ",
+        bindScope: "network",
+        port: 3000,
+        path: "",
+      }),
+    ).toBe("http://100.64.12.34:3000/");
+
+    expect(
+      resolveTailscaleDirectUrl({
+        tailscaleIp: "fd7a:115c:a1e0::1",
+        bindScope: "network",
+        port: 5173,
+        path: "/",
+      }),
+    ).toBe("http://[fd7a:115c:a1e0::1]:5173/");
+  });
+
+  it("returns null for loopback services, missing/blank tailscaleIp, or invalid port", () => {
+    expect(
+      resolveTailscaleDirectUrl({
+        tailscaleIp: "100.64.12.34",
+        bindScope: "loopback",
+        port: 8000,
+        path: "/",
+      }),
+    ).toBeNull();
+    expect(
+      resolveTailscaleDirectUrl({
+        tailscaleIp: "100.64.12.34",
+        port: 8000,
+        path: "/",
+      }),
+    ).toBeNull();
+    expect(
+      resolveTailscaleDirectUrl({
+        tailscaleIp: "   ",
+        bindScope: "network",
+        port: 8000,
+        path: "/",
+      }),
+    ).toBeNull();
+    expect(
+      resolveTailscaleDirectUrl({
+        tailscaleIp: null,
+        bindScope: "network",
+        port: 8000,
+        path: "/",
+      }),
+    ).toBeNull();
+    expect(
+      resolveTailscaleDirectUrl({
+        tailscaleIp: "100.64.12.34",
+        bindScope: "network",
+        port: 70000,
+        path: "/",
+      }),
+    ).toBeNull();
   });
 });
 

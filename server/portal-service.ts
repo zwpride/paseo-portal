@@ -32,7 +32,11 @@ import {
 } from "../shared/types.js";
 import { PortalClientNode } from "./client-node.js";
 import { LocalControllerServer } from "./local-controller.js";
-import { discoverDirectEndpoints, readPaseoServerId } from "./net-discovery.js";
+import {
+  detectTailscaleIp,
+  discoverDirectEndpoints,
+  readPaseoServerId,
+} from "./net-discovery.js";
 import { areDetectedPortsEqual, PortScanner } from "./port-scanner.js";
 import { PortalRemoteNode } from "./remote-node.js";
 import { SafeLogger, defaultLogger } from "./redact.js";
@@ -49,7 +53,7 @@ import {
   type PortalStorage,
 } from "./storage.js";
 
-const PLUGIN_VERSION = "1.1.0";
+const PLUGIN_VERSION = "1.2.0";
 
 export interface PortalServiceOptions {
   storage?: PortalStorage;
@@ -362,6 +366,7 @@ export class PortalService {
       hostId: this.#config.hostId!,
       paseoServerId: this.#paseoServerId,
       hostLabel: this.#hostLabel,
+      tailscaleIp: detectTailscaleIp(),
       directEndpoints,
       sshTarget,
       relayEndpoint: settings.relayEndpoint,
@@ -512,6 +517,7 @@ export class PortalService {
       hostLabel: this.#hostLabel,
       hostId: this.#config.hostId!,
       paseoServerId: this.#paseoServerId,
+      tailscaleIp: detectTailscaleIp(),
       localControllerPort: this.#localController.port,
       directPort: this.#remoteNode.directPort,
       detectedPorts: this.#portScanner.lastSnapshot,

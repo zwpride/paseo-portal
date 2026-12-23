@@ -31,6 +31,37 @@ export function isTailscaleIpv4(addr: string): boolean {
   return parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
 }
 
+export function isTailscaleInterfaceName(ifName: string, netmask?: string | null): boolean {
+  if (/^(?:tailscale\d*|ts\d+|tun-tailscale)$/i.test(ifName)) {
+    return true;
+  }
+  return /^utun\d+$/i.test(ifName) && netmask === "255.255.255.255";
+}
+
+export interface NetworkInterfaceEntry {
+  address: string;
+  netmask?: string | null;
+  family: string | number;
+  internal?: boolean;
+}
+
+export function detectTailscaleIp(
+  ifaces: Record<string, ReadonlyArray<NetworkInterfaceEntry> | undefined> = networkInterfaces(),
+): string | null {
+  for (const [ifName, entries] of Object.entries(ifaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (entry.internal) continue;
+      if (entry.family !== "IPv4" && entry.family !== 4) continue;
+      if (!isTailscaleInterfaceName(ifName, entry.netmask)) continue;
+      if (isTailscaleIpv4(entry.address)) {
+        return entry.address;
+      }
+    }
+  }
+  return null;
+}
+
 export function isTailscaleIpv6(addr: string): boolean {
   const lower = addr.toLowerCase();
   return lower.startsWith("fd7a:115c:a1e0:");

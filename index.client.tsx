@@ -1,11 +1,16 @@
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { Text, View } from "react-native";
 import { z } from "zod";
+import { initPortalHeaderButtons } from "./client/header-button.js";
 import { messages } from "./client/messages.js";
 import { parsePortsSlashArgs } from "./client/portal-helpers.js";
 import { PortalScreen } from "./client/portal-screen.js";
 import { PortalSettingsScreen } from "./client/settings-screen.js";
+import { useSharedPortalState } from "./client/shared-state.js";
 import {
+  HeaderPortsPopover,
+  PortalChatFooter,
   PortalComposerPill,
   PortalWebWorkspacePanel,
   PortalWorkspaceBadge,
@@ -23,12 +28,36 @@ const WebPanelParamsSchema = z.object({
   title: z.string().max(160).optional(),
 });
 
-function PortalSidebarItem({ currentScreen, openScreen }: PluginSidebarItemProps) {
+function PortalSidebarItem({ theme, host, currentScreen, openScreen }: PluginSidebarItemProps) {
+  const state = useSharedPortalState(host.id);
+  const count = (state?.detectedPorts ?? []).filter((svc) => !svc.ignored).length;
+  const colors = theme.colors;
   return (
     <SidebarRow
       icon="Waypoints"
       active={currentScreen?.screenId === "portal"}
       onPress={() => openScreen({ screenId: "portal" })}
+      trailing={
+        count > 0 ? (
+          <View
+            style={{
+              minWidth: 18,
+              height: 18,
+              paddingHorizontal: 5,
+              borderRadius: 9,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: colors.surface2,
+              borderWidth: 1,
+              borderColor: colors.border,
+            }}
+          >
+            <Text style={{ color: colors.foregroundMuted, fontSize: 10, fontWeight: "700" }}>
+              {count}
+            </Text>
+          </View>
+        ) : undefined
+      }
     />
   );
 }
@@ -60,6 +89,7 @@ export default function contribute(client: PluginClientContext) {
     locations: ["workspace", "explorer"],
     minWidth: 320,
     params: WebPanelParamsSchema,
+    identity: (params) => String(params.port),
     Component: PortalWebWorkspacePanel,
   });
   const removeWorkspaceBadge = client.addWorkspaceRowBadgeItem({
@@ -73,6 +103,14 @@ export default function contribute(client: PluginClientContext) {
     title: messages.message("nav.pillTitle"),
     Component: PortalComposerPill,
   });
+  const removeChatFooter =
+    typeof client.addChatFooterItem === "function"
+      ? client.addChatFooterItem({
+          id: "portal-chat-footer",
+          Component: PortalChatFooter,
+        })
+      : () => {};
+  const disposeHeaderButtons = initPortalHeaderButtons(client, HeaderPortsPopover);
   const removeSlash = client.addSlashCommand({
     name: "ports",
     description: messages.message("nav.slashDescription"),
@@ -117,6 +155,8 @@ export default function contribute(client: PluginClientContext) {
     removeCommand();
     removeSettings();
     removeSlash();
+    disposeHeaderButtons();
+    removeChatFooter();
     removeComposerPill();
     removeWorkspaceBadge();
     removeWebPanel();

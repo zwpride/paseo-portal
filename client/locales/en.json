@@ -8,6 +8,60 @@
     "pillTitle": "Workspace ports",
     "slashDescription": "Open the workspace Ports panel or preview a port side-by-side"
   },
+  "header": {
+    "buttonLabel": "Ports",
+    "workspaceGroup": "Current workspace",
+    "globalGroup": "Other running services",
+    "openPortalScreen": "Console",
+    "modePreview": "In-App Preview",
+    "modeConnected": "Local Forward",
+    "empty": "No listening services yet.",
+    "quickPortPlaceholder": "Port",
+    "quickPathPlaceholder": "/",
+    "split": "Split"
+  },
+  "chatFooter": {
+    "newService": "New service",
+    "openSplit": "Split Preview",
+    "openExternal": "↗ Browser",
+    "dismiss": "Dismiss"
+  },
+  "row": {
+    "preview": "Preview",
+    "previewSplit": "Split Preview",
+    "openInTab": "Open in Tab",
+    "externalBrowser": "↗ Browser",
+    "more": "More",
+    "networkBadge": "0.0.0.0"
+  },
+  "extModal": {
+    "title": "Open in External Browser",
+    "description": "To open this remote loopback service directly in Chrome, Safari, or curl, install Paseo Portal once on your Mac.",
+    "guiStep1": "1. Open Paseo Settings → Plugins",
+    "guiStep2": "2. Switch host to your Mac & install Portal",
+    "cliLabel": "Or run in your Mac terminal",
+    "copyCmd": "Copy",
+    "copiedCmd": "Install command copied",
+    "pollingHint": "Auto-detecting Mac local connection…",
+    "tailscaleTitle": "Tailscale Direct",
+    "tailscaleOpen": "Open via Tailscale ↗",
+    "tailscaleLoopbackNote": "This service listens on 127.0.0.1 only (not exposed on Tailscale).",
+    "openPreview": "Open in Paseo Preview",
+    "openDesktopTab": "Desktop Native Tab",
+    "close": "Close"
+  },
+  "modeModal": {
+    "titlePreview": "In-App Preview Mode",
+    "titleConnected": "Local Forwarding Ready",
+    "descPreview": "Viewing remote services through Paseo's built-in RPC preview with zero extra install. Install Portal on your Mac anytime to unlock external browser and curl access.",
+    "descConnected": "Your local Portal controller is connected. Remote services can be mapped directly to local loopback ports for external browsers and curl.",
+    "hostLabel": "Remote host",
+    "localLabel": "Local controller",
+    "transportLabel": "Active transport",
+    "tailscaleLabel": "Tailscale IP",
+    "optionalMacTitle": "Optional: Enable local forwarding on Mac",
+    "close": "Close"
+  },
   "settings": {
     "title": "Portal",
     "relaySection": "Relay Transport (Advanced)",

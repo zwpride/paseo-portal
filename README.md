@@ -4,7 +4,7 @@
 
 只需在 **远端 Linux 主机安装一次**，无需在 Mac 重复安装、无需配对码、无需 SSH 或公网端口。自动发现远端监听中的看板/服务并探测网页 `<title>` 与 HTTP 状态码，在 **`https://app.paseo.sh`**、**Paseo Desktop** 和 **移动端** 里直接打开 **增强型内置浏览器**（支持实时 HTTP / SSE / 双向 WebSocket、多标签页、视口切换、与 Agent 对话分屏并排，以及可折叠 `Console / Network` 调试台与一键复制诊断日志）。
 
-- **版本**：`1.1.0`（要求 Paseo `>=0.22.0`，Node.js `>=22`）
+- **版本**：`1.2.0`（要求 Paseo `>=0.22.0`，Node.js `>=22`）
 - **开源协议**：[Apache-2.0](LICENSE) · `Copyright 2026 zwpride`（独立洁净室实现，详见 [NOTICE](NOTICE)）
 - **更新日志**：[CHANGELOG.md](CHANGELOG.md)
 - **文档导航**：[架构设计](docs/ARCHITECTURE.md) · [安装与运维](docs/INSTALL_AND_OPERATIONS.md) · [应用兼容性](docs/APP_COMPATIBILITY.md) · [验收与基准报告](docs/ACCEPTANCE_REPORT.md)
@@ -74,11 +74,15 @@ rm -rf "${PASEO_HOME:-$HOME/.paseo}/portal"
 
 ---
 
-## 核心能力（v1.1.0）
+## 核心能力（v1.2.0）
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| **单端安装、全端可用** | ✅ | 仅需远端装一次插件，`app.paseo.sh` Web、Desktop 与移动端开箱即用，无重复安装弹窗 |
+| **单端安装、全端可用** | ✅ | 仅需远端装一次插件，`app.paseo.sh` Web、Desktop 与移动端开箱即用，顶部模式状态胶囊随时查看当前连接模式 |
+| **工作区顶栏 `Ports` 弹窗 & 新服务底栏** | ✅ | 按「当前工作区 / 其他运行中服务」分组展示；检测到新服务时在对话底栏轻量提示，一键右侧分屏或 `↗ 浏览器` 打开 |
+| **独立多端口分屏标签** | ✅ | 在工作区分屏面板中为不同端口打开独立预览标签页，与 Agent 对话并行查看 |
+| **智能 `↗ 浏览器` 与 Tailscale 直连** | ✅ | 自动探测本机 Mac 控制器（轮询 `18765-18774`）；未安装时弹出 2 步 GUI 引导 + 命令行复制；若服务绑定 `0.0.0.0` 且存在 Tailscale IP，提供一键 Tailscale 直连卡片 |
+| **低密度 VS Code / Linear 行布局** | ✅ | 每行仅保留主按钮（分屏预览/预览）、常驻 `↗ 浏览器` 与行内展开的 `⋯` 菜单（标签预览、桌面标签、复制、局域网共享、编辑、停止/忽略） |
 | **增强型内置 Web 预览** | ✅ | 服务端回环内联 CSS / `url(...)` / 图片 / JS / ES Module，自动处理 gzip/deflate/br 与相对重定向 |
 | **全协议 RPC 虚拟浏览器桥** | ✅ | 完整代理 `fetch`、`XMLHttpRequest`、`EventSource` (SSE)、双向文本/二进制 `WebSocket`（含子协议协商）、动态 `<img>` 与 `history.pushState` |
 | **开发者调试台 (`Console` / `Network`)** | ✅ | 实时捕获控制台输出、JS 异常与代理请求状态/耗时，支持 **一键复制诊断日志** 直接贴给 Agent |
@@ -132,9 +136,11 @@ PORT=18000 npm run demo:start  # 启动示例相对路径实验看板
 
 ## English Summary
 
-**Paseo Portal v1.1.0** is a **single-install**, zero-config Enhanced Paseo Web Viewer and VS Code-style `PORTS` plugin for [Paseo](https://paseo.sh) (`>=0.22.0`).
+**Paseo Portal v1.2.0** is a **single-install**, zero-config Enhanced Paseo Web Viewer and VS Code-style `PORTS` plugin for [Paseo](https://paseo.sh) (`>=0.22.0`).
 
-- **Install once, works everywhere**: Install `paseo-portal` once on your remote host (`paseo plugin install git:zwpride/paseo-portal`) and open loopback web apps directly inside Paseo Web (`app.paseo.sh`), Desktop, and Mobile — zero Mac plugin install prompts.
+- **Install once, works everywhere**: Install `paseo-portal` once on your remote host (`paseo plugin install git:zwpride/paseo-portal`) and open loopback web apps directly inside Paseo Web (`app.paseo.sh`), Desktop, and Mobile, with a quiet top-right Mode Status Pill (`In-App Preview Mode` / `Local Forwarding Ready`).
+- **Workspace Header, Per-Port Tabs & Chat Footer**: Grouped `Ports` header popover (`Current workspace` / `Other running services`), independent per-port split preview tabs, and a dismissible chat footer bar when a new service starts.
+- **Smart `↗ Browser` & Low-Density Rows**: Always-visible `↗ Browser` probes `127.0.0.1:18765-18774`, offers optional **Tailscale Direct** open for `0.0.0.0` services when a Tailscale IP is available, or opens a 2-step GUI install guide with live auto-detection. Each service row keeps 3 clean controls: **Split Preview / Preview**, **`↗ Browser`**, and an inline expandable **`⋯`** menu.
 - **Enhanced Paseo Web Viewer**: Server-side loopback bundler (inlines CSS/images/JS/ES modules) + real-time RPC Virtual Browser Bridge (`fetch`, `XHR`, streaming `EventSource`/SSE, bidirectional text/binary `WebSocket` with subprotocol negotiation, dynamic images, SPA `history`, and console/error capture) inside `<HtmlFrame>`.
 - **Built-in DevTools & Split Preview**: Multi-port tabs, Back/Forward/Reload/address bar, `Auto` / `1280` / `390` viewport presets, collapsible `Console` / `Network` drawer with 1-click **Copy diagnostics** for Agent debugging, and a dedicated `portal-web` split panel opened side-by-side from the Composer Pill or `/ports <port> [path]`.
 - **Optional Local Port Forwarding**: Retains full 4-transport E2EE local forwarding (`Direct/Tailscale`, `SSH`, `Paseo Relay`, `Paseo RPC`) and `private`/`lan` visibility whenever a local Portal controller is present.

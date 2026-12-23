@@ -43,41 +43,92 @@ const IGNORED_CMDLINE_PATTERNS = [
   /\.cursor-server\//i,
 ];
 
+export type BindScope = "loopback" | "network";
+
 interface RawListener {
   port: number;
   pid: number | null;
   processName: string;
   commandLine: string;
   cwd: string;
+  bindScope: BindScope;
 }
 
-function isLoopbackOrWildcardHexV4(hexIp: string): boolean {
-  // /proc/net/tcp stores IPv4 in little-endian hex.
-  // 00000000 = 0.0.0.0, xx00007F = 127.x.x.x
-  const upper = hexIp.toUpperCase();
-  if (upper === "00000000") return true;
-  if (upper.length === 8 && upper.endsWith("7F")) return true;
-  return false;
+const LOOPBACK_BIND_HOSTS = new Set([
+  "127.0.0.1",
+  "127.0.0.53",
+  "::1",
+  "[::1]",
+  "localhost",
+]);
+
+function normalizeBindHost(rawHost: string): string {
+  return rawHost.trim().toLowerCase().replace(/%[^\]\s]+/g, "");
 }
 
-function isLoopbackOrWildcardHexV6(hexIp: string): boolean {
-  const upper = hexIp.toUpperCase();
-  if (upper === "00000000000000000000000000000000") return true; // ::
-  if (upper === "00000000000000000000000001000000") return true; // ::1 (LE 32-bit words)
-  // IPv4-mapped ::ffff:0.0.0.0 or ::ffff:127.x.x.x
-  if (upper.startsWith("0000000000000000FFFF0000")) {
-    const v4 = upper.slice(24);
-    return isLoopbackOrWildcardHexV4(v4);
+export function classifyBindScope(host: string): BindScope {
+  const normalized = normalizeBindHost(host);
+  return LOOPBACK_BIND_HOSTS.has(normalized) ? "loopback" : "network";
+}
+
+function isLoopbackOrWildcardHost(host: string): boolean {
+  const normalized = normalizeBindHost(host);
+  if (
+    normalized === "0.0.0.0" ||
+    normalized === "*" ||
+    normalized === "::" ||
+    normalized === "[::]" ||
+    normalized === "::1" ||
+    normalized === "[::1]" ||
+    normalized === "localhost"
+  ) {
+    return true;
+  }
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized)) {
+    return true;
+  }
+  if (/^(?:\[::ffff:|::ffff:)(?:0\.0\.0\.0|127\.\d{1,3}\.\d{1,3}\.\d{1,3})\]?$/i.test(normalized)) {
+    return true;
   }
   return false;
 }
 
-function parseProcNetFile(
+function decodeProcHexIp(hexIp: string, isV6: boolean): string | null {
+  const upper = hexIp.toUpperCase();
+  if (!isV6) {
+    if (!/^[0-9A-F]{8}$/.test(upper)) return null;
+    // /proc/net/tcp stores IPv4 in little-endian hex.
+    return [
+      upper.slice(6, 8),
+      upper.slice(4, 6),
+      upper.slice(2, 4),
+      upper.slice(0, 2),
+    ]
+      .map((byte) => parseInt(byte, 16))
+      .join(".");
+  }
+  if (!/^[0-9A-F]{32}$/.test(upper)) return null;
+  if (upper === "00000000000000000000000000000000") return "::";
+  if (upper === "00000000000000000000000001000000") return "::1"; // LE 32-bit words
+  // IPv4-mapped ::ffff:a.b.c.d
+  if (upper.startsWith("0000000000000000FFFF0000")) {
+    return decodeProcHexIp(upper.slice(24), false);
+  }
+  return upper;
+}
+
+export interface ParsedProcPort {
+  inodes: Set<string>;
+  bindScope: BindScope;
+  included: boolean;
+}
+
+export function parseProcNetFile(
   content: string,
   isV6: boolean,
-): Map<number, Set<string>> {
-  // Returns port -> set of socket inodes
-  const result = new Map<number, Set<string>>();
+): Map<number, ParsedProcPort> {
+  // Returns port -> socket inodes (for loopback/wildcard listeners) + merged bindScope across all listeners.
+  const result = new Map<number, ParsedProcPort>();
   const lines = content.split("\n");
   for (let i = 1; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -94,16 +145,49 @@ function parseProcNetFile(
     const portHex = localAddr.slice(colonIdx + 1);
     const port = parseInt(portHex, 16);
     if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-    const okIp = isV6 ? isLoopbackOrWildcardHexV6(ipHex) : isLoopbackOrWildcardHexV4(ipHex);
-    if (!okIp) continue;
-    let inodes = result.get(port);
-    if (!inodes) {
-      inodes = new Set();
-      result.set(port, inodes);
+    const host = decodeProcHexIp(ipHex, isV6);
+    if (!host) continue;
+    const scope = classifyBindScope(host);
+    const included = isLoopbackOrWildcardHost(host);
+    let entry = result.get(port);
+    if (!entry) {
+      entry = { inodes: new Set(), bindScope: scope, included };
+      result.set(port, entry);
+    } else {
+      if (scope === "network") entry.bindScope = "network";
+      if (included) entry.included = true;
     }
-    inodes.add(inode);
+    if (included) {
+      entry.inodes.add(inode);
+    }
   }
   return result;
+}
+
+export function mergeProcNetPorts(
+  tcp4Content: string,
+  tcp6Content: string,
+): Map<number, ParsedProcPort> {
+  const merged = new Map<number, ParsedProcPort>();
+  for (const parsed of [parseProcNetFile(tcp4Content, false), parseProcNetFile(tcp6Content, true)]) {
+    for (const [port, entry] of parsed) {
+      let current = merged.get(port);
+      if (!current) {
+        current = { inodes: new Set(), bindScope: entry.bindScope, included: entry.included };
+        merged.set(port, current);
+      } else {
+        if (entry.bindScope === "network") current.bindScope = "network";
+        if (entry.included) current.included = true;
+      }
+      if (entry.included) {
+        for (const inode of entry.inodes) current.inodes.add(inode);
+      }
+    }
+  }
+  for (const [port, entry] of merged) {
+    if (!entry.included) merged.delete(port);
+  }
+  return merged;
 }
 
 export function normalizeProcessName(raw: string): string {
@@ -150,22 +234,12 @@ async function scanLinuxProc(): Promise<RawListener[]> {
     return await scanLinuxSs();
   }
 
-  const portInodes = new Map<number, Set<string>>();
-  for (const [port, inodes] of parseProcNetFile(tcp4, false)) {
-    const existing = portInodes.get(port) ?? new Set<string>();
-    for (const inode of inodes) existing.add(inode);
-    portInodes.set(port, existing);
-  }
-  for (const [port, inodes] of parseProcNetFile(tcp6, true)) {
-    const existing = portInodes.get(port) ?? new Set<string>();
-    for (const inode of inodes) existing.add(inode);
-    portInodes.set(port, existing);
-  }
-  if (portInodes.size === 0) return [];
+  const portStates = mergeProcNetPorts(tcp4, tcp6);
+  if (portStates.size === 0) return [];
 
   const targetInodes = new Set<string>();
-  for (const inodes of portInodes.values()) {
-    for (const inode of inodes) targetInodes.add(inode);
+  for (const state of portStates.values()) {
+    for (const inode of state.inodes) targetInodes.add(inode);
   }
 
   const inodeToPid = new Map<string, number>();
@@ -205,9 +279,9 @@ async function scanLinuxProc(): Promise<RawListener[]> {
   const pidInfoCache = new Map<number, { processName: string; commandLine: string; cwd: string }>();
   const results: RawListener[] = [];
 
-  for (const [port, inodes] of portInodes) {
+  for (const [port, state] of portStates) {
     let matchedPid: number | null = null;
-    for (const inode of inodes) {
+    for (const inode of state.inodes) {
       const pid = inodeToPid.get(inode);
       if (pid !== undefined) {
         matchedPid = pid;
@@ -230,7 +304,51 @@ async function scanLinuxProc(): Promise<RawListener[]> {
       processName: info.processName,
       commandLine: info.commandLine,
       cwd: info.cwd,
+      bindScope: state.bindScope,
     });
+  }
+  return results;
+}
+
+export function parseSsOutput(stdout: string): RawListener[] {
+  const byPort = new Map<number, { bindScope: BindScope; listener: RawListener | null }>();
+  for (const line of stdout.split("\n").slice(1)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 4) continue;
+    const local = cols[3];
+    const colonIdx = local.lastIndexOf(":");
+    if (colonIdx <= 0) continue;
+    const host = local.slice(0, colonIdx);
+    const port = Number(local.slice(colonIdx + 1));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const scope = classifyBindScope(host);
+    const included = isLoopbackOrWildcardHost(host);
+    let record = byPort.get(port);
+    if (!record) {
+      record = { bindScope: scope, listener: null };
+      byPort.set(port, record);
+    } else if (scope === "network") {
+      record.bindScope = "network";
+    }
+    if (included && !record.listener) {
+      const procMatch = line.match(/users:\(\("([^"]+)",pid=(\d+)/);
+      const pid = procMatch ? Number(procMatch[2]) : null;
+      const processName = procMatch ? procMatch[1] : "service";
+      record.listener = {
+        port,
+        pid,
+        processName,
+        commandLine: "",
+        cwd: "",
+        bindScope: record.bindScope,
+      };
+    }
+  }
+  const results: RawListener[] = [];
+  for (const record of byPort.values()) {
+    if (!record.listener) continue;
+    record.listener.bindScope = record.bindScope;
+    results.push(record.listener);
   }
   return results;
 }
@@ -238,31 +356,67 @@ async function scanLinuxProc(): Promise<RawListener[]> {
 async function scanLinuxSs(): Promise<RawListener[]> {
   try {
     const { stdout } = await execFileAsync("ss", ["-tlnp"], { timeout: 1500 });
-    const results: RawListener[] = [];
-    for (const line of stdout.split("\n").slice(1)) {
-      const cols = line.trim().split(/\s+/);
-      if (cols.length < 4) continue;
-      const local = cols[3];
-      const match = local.match(/^(127\.\d+\.\d+\.\d+|0\.0\.0\.0|\*|\[::1\]|\[::\]|::1|::):(\d+)$/);
-      if (!match) continue;
-      const port = Number(match[2]);
-      if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-      const procMatch = line.match(/users:\(\("([^"]+)",pid=(\d+)/);
-      const pid = procMatch ? Number(procMatch[2]) : null;
-      const processName = procMatch ? procMatch[1] : "service";
-      let commandLine = "";
-      let cwd = "";
-      if (pid) {
-        const info = await readProcessInfo(pid);
-        commandLine = info.commandLine;
-        cwd = info.cwd;
+    const parsed = parseSsOutput(stdout);
+    for (const item of parsed) {
+      if (item.pid) {
+        const info = await readProcessInfo(item.pid);
+        item.commandLine = info.commandLine;
+        item.cwd = info.cwd;
       }
-      results.push({ port, pid, processName, commandLine, cwd });
     }
-    return results;
+    return parsed;
   } catch {
     return [];
   }
+}
+
+export function parseLsofOutput(stdout: string): RawListener[] {
+  const byPort = new Map<number, { bindScope: BindScope; listener: RawListener | null }>();
+  let curPid: number | null = null;
+  let curCmd = "service";
+  for (const line of stdout.split("\n")) {
+    if (!line) continue;
+    const tag = line[0];
+    const val = line.slice(1);
+    if (tag === "p") {
+      curPid = Number(val) || null;
+      curCmd = "service";
+    } else if (tag === "c") {
+      curCmd = val || "service";
+    } else if (tag === "n") {
+      const colonIdx = val.lastIndexOf(":");
+      if (colonIdx <= 0) continue;
+      const host = val.slice(0, colonIdx);
+      const port = Number(val.slice(colonIdx + 1));
+      if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+      const scope = classifyBindScope(host);
+      const included = isLoopbackOrWildcardHost(host);
+      let record = byPort.get(port);
+      if (!record) {
+        record = { bindScope: scope, listener: null };
+        byPort.set(port, record);
+      } else if (scope === "network") {
+        record.bindScope = "network";
+      }
+      if (included && !record.listener) {
+        record.listener = {
+          port,
+          pid: curPid,
+          processName: curCmd,
+          commandLine: "",
+          cwd: "",
+          bindScope: record.bindScope,
+        };
+      }
+    }
+  }
+  const results: RawListener[] = [];
+  for (const record of byPort.values()) {
+    if (!record.listener) continue;
+    record.listener.bindScope = record.bindScope;
+    results.push(record.listener);
+  }
+  return results;
 }
 
 async function scanDarwinLsof(): Promise<RawListener[]> {
@@ -272,41 +426,15 @@ async function scanDarwinLsof(): Promise<RawListener[]> {
       ["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"],
       { timeout: 1500 },
     );
-    const byPort = new Map<number, RawListener>();
-    let curPid: number | null = null;
-    let curCmd = "service";
-    for (const line of stdout.split("\n")) {
-      if (!line) continue;
-      const tag = line[0];
-      const val = line.slice(1);
-      if (tag === "p") {
-        curPid = Number(val) || null;
-        curCmd = "service";
-      } else if (tag === "c") {
-        curCmd = val || "service";
-      } else if (tag === "n") {
-        const m = val.match(/^(127\.0\.0\.1|\*|\[::1\]|localhost):(\d+)$/i);
-        if (!m) continue;
-        const port = Number(m[2]);
-        if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-        if (!byPort.has(port)) {
-          byPort.set(port, {
-            port,
-            pid: curPid,
-            processName: curCmd,
-            commandLine: "",
-            cwd: "",
-          });
-        }
-      }
-    }
-    return Array.from(byPort.values());
+    return parseLsofOutput(stdout);
   } catch {
     return [];
   }
 }
 
-export function classifyService(raw: RawListener): {
+export function classifyService(
+  raw: Omit<RawListener, "bindScope"> & { bindScope?: BindScope },
+): {
   label: string;
   defaultPath: string;
   framework?: string;
@@ -437,6 +565,7 @@ export class PortScanner {
         workspaceId: preview.workspaceId,
         cwd: preview.workspaceCwd.slice(0, 500),
         source: "agent",
+        bindScope: "loopback",
         protocol: "http",
       });
     }
@@ -445,6 +574,9 @@ export class PortScanner {
       if (shouldIgnoreListener(raw, excludedPorts)) continue;
       if (byPort.has(raw.port)) {
         const existing = byPort.get(raw.port)!;
+        if (raw.bindScope === "network") {
+          existing.bindScope = "network";
+        }
         const normalizedProc = normalizeProcessName(raw.processName || "service");
         if (existing.processName === "agent" && normalizedProc !== "service") {
           existing.processName = normalizedProc.slice(0, 120);
@@ -463,6 +595,7 @@ export class PortScanner {
         framework: classified.framework,
         cwd: raw.cwd ? raw.cwd.slice(0, 500) : undefined,
         source: "scan",
+        bindScope: raw.bindScope,
         protocol: "unknown",
       });
     }
@@ -519,6 +652,7 @@ export function areDetectedPortsEqual(
       x.label !== y.label ||
       x.defaultPath !== y.defaultPath ||
       x.source !== y.source ||
+      x.bindScope !== y.bindScope ||
       x.framework !== y.framework ||
       x.protocol !== y.protocol ||
       x.httpStatus !== y.httpStatus ||

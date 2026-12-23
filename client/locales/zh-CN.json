@@ -8,6 +8,60 @@
     "pillTitle": "工作区端口",
     "slashDescription": "打开工作区 Ports 面板或分屏预览指定端口"
   },
+  "header": {
+    "buttonLabel": "Ports",
+    "workspaceGroup": "当前工作区",
+    "globalGroup": "其他运行中服务",
+    "openPortalScreen": "总控台",
+    "modePreview": "内置预览",
+    "modeConnected": "本地映射",
+    "empty": "暂未检测到监听服务",
+    "quickPortPlaceholder": "端口",
+    "quickPathPlaceholder": "/",
+    "split": "分屏"
+  },
+  "chatFooter": {
+    "newService": "检测到新服务",
+    "openSplit": "右侧分屏",
+    "openExternal": "↗ 浏览器",
+    "dismiss": "关闭"
+  },
+  "row": {
+    "preview": "预览",
+    "previewSplit": "分屏预览",
+    "openInTab": "标签预览",
+    "externalBrowser": "↗ 浏览器",
+    "more": "更多",
+    "networkBadge": "0.0.0.0"
+  },
+  "extModal": {
+    "title": "在外部浏览器打开",
+    "description": "如需在系统 Chrome / Safari 或 curl 中直接访问该远端回环服务，只需在你的 Mac 上安装一次 Paseo Portal。",
+    "guiStep1": "1. 打开 Paseo 设置 → Plugins",
+    "guiStep2": "2. 将主机切换到你的 Mac 并安装 Portal",
+    "cliLabel": "或在 Mac 终端执行命令",
+    "copyCmd": "复制",
+    "copiedCmd": "已复制安装命令",
+    "pollingHint": "正在自动检测 Mac 本地连接…",
+    "tailscaleTitle": "Tailscale 直连",
+    "tailscaleOpen": "通过 Tailscale 在浏览器打开 ↗",
+    "tailscaleLoopbackNote": "该服务仅监听 127.0.0.1（未对 Tailscale 暴露）。",
+    "openPreview": "在 Paseo 内置预览打开",
+    "openDesktopTab": "桌面原生标签",
+    "close": "关闭"
+  },
+  "modeModal": {
+    "titlePreview": "内置预览模式",
+    "titleConnected": "本地映射已就绪",
+    "descPreview": "当前通过 Paseo 内置 RPC 预览直接访问远端服务（零额外安装）。如需使用外部浏览器或 curl 访问 127.0.0.1，可随时在 Mac 安装一次 Portal。",
+    "descConnected": "本机 Portal 控制器已就绪，远端服务可直接映射到本地回环端口，供外部浏览器与 curl 访问。",
+    "hostLabel": "远端主机",
+    "localLabel": "本机控制器",
+    "transportLabel": "当前通道",
+    "tailscaleLabel": "Tailscale IP",
+    "optionalMacTitle": "可选：在 Mac 启用本地映射",
+    "close": "关闭"
+  },
   "settings": {
     "title": "Portal",
     "relaySection": "中继传输（高级）",

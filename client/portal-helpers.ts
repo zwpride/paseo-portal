@@ -274,6 +274,40 @@ export function buildDetectedItems(input: {
   return items;
 }
 
+export function groupDetectedPortsForWorkspace(
+  ports: readonly DetectedPortService[],
+  workspaceDir?: string | null,
+): { workspacePorts: DetectedPortService[]; otherPorts: DetectedPortService[] } {
+  const workspacePorts: DetectedPortService[] = [];
+  const otherPorts: DetectedPortService[] = [];
+  const sorted = ports
+    .filter((svc) => !svc.ignored)
+    .slice()
+    .sort((a, b) => a.port - b.port);
+  for (const svc of sorted) {
+    if (matchWorkspaceCwd(svc.cwd, workspaceDir)) {
+      workspacePorts.push(svc);
+    } else {
+      otherPorts.push(svc);
+    }
+  }
+  return { workspacePorts, otherPorts };
+}
+
+export function resolveTailscaleDirectUrl(input: {
+  readonly tailscaleIp?: string | null;
+  readonly bindScope?: "loopback" | "network";
+  readonly port: number;
+  readonly path: string;
+}): string | null {
+  const ip = input.tailscaleIp?.trim();
+  if (!ip || input.bindScope !== "network") return null;
+  if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) return null;
+  const cleanPath = normalizeLocalPath(input.path);
+  const formattedHost = ip.includes(":") && !ip.startsWith("[") ? `[${ip}]` : ip;
+  return `http://${formattedHost}:${input.port}${cleanPath}`;
+}
+
 export function parsePortsSlashArgs(raw?: string): { port?: number; path?: string } {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return {};
