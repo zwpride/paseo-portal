@@ -1,4 +1,5 @@
 import { build } from "esbuild";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -119,6 +120,23 @@ async function main() {
       throw new Error(
         `[self-bundle] committed archive exceeds 260 KB limit: ${committedSize}B`,
       );
+    }
+    const bundledServerCode = execFileSync(
+      "tar",
+      ["-xOzf", tempOut, "./index.server.ts"],
+      { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+    );
+    const forbiddenServerPatterns = [
+      { name: "bufferUtil.mask", pattern: /\bbufferUtil\.mask\b/ },
+      { name: "bufferUtil.unmask", pattern: /\bbufferUtil\.unmask\b/ },
+      { name: "optional-native-stub", pattern: /optional-native-stub/ },
+    ];
+    for (const check of forbiddenServerPatterns) {
+      if (check.pattern.test(bundledServerCode)) {
+        throw new Error(
+          `[self-bundle] forbidden ws optional addon pattern "${check.name}" found in bundled index.server.ts`,
+        );
+      }
     }
     console.log(
       `Self-install bundle check passed: ${(selfBundle.byteLength / 1024).toFixed(1)} KB (committed: ${(committedSize / 1024).toFixed(1)} KB, ${committedPath})`,

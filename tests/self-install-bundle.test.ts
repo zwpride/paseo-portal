@@ -161,7 +161,7 @@ function createFakeOwnerSocketServer(socketPath: string): Promise<{
   });
 }
 
-describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
+describe("self-install bundle & bidirectional peer installer (v0.4.1)", () => {
   it("builds an unminified zero-node_modules assets/self-install.tar.gz under 260 KB that compiles under Paseo rules", async () => {
     const workDir = mkdtempSync(join(tmpdir(), "paseo-portal-build-"));
     const extracted = mkdtempSync(join(tmpdir(), "paseo-portal-extract-"));
@@ -190,7 +190,7 @@ describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
         const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
           version: string;
         };
-        expect(pkg.version).toBe("0.4.0");
+        expect(pkg.version).toBe("0.4.1");
 
         const manifest = JSON.parse(readFileSync(join(dir, "paseo-plugin.json"), "utf8")) as {
           id?: string;
@@ -268,10 +268,178 @@ describe("self-install bundle & bidirectional peer installer (v0.4.0)", () => {
       expect(serverCompile.outputFiles[0].contents.byteLength).toBeGreaterThan(30_000);
       expect(serverCompile.outputFiles[0].text).not.toContain('require("bufferutil")');
       expect(serverCompile.outputFiles[0].text).not.toContain('require("utf-8-validate")');
+      expect(serverCompile.outputFiles[0].text).not.toContain("bufferUtil.mask");
+      expect(serverCompile.outputFiles[0].text).not.toContain("bufferUtil.unmask");
+      expect(serverCompile.outputFiles[0].text).not.toContain("optional-native-stub");
     } finally {
       rmSync(workDir, { recursive: true, force: true });
       rmSync(extracted, { recursive: true, force: true });
       rmSync(extractedCommitted, { recursive: true, force: true });
+    }
+  });
+
+  it("completes Noise NK handshake and HTTP forwarding when compiled CJS runs without node:http.websocketMask", async () => {
+    const workDir = mkdtempSync(join(tmpdir(), "paseo-portal-nomask-"));
+    try {
+      const committedPath = join(root, "assets", "self-install.tar.gz");
+      const outPath = join(workDir, "self-install.tar.gz");
+      await buildSelfInstallBundle({ outPath });
+      expect(existsSync(committedPath)).toBe(true);
+
+      const extracted = join(workDir, "extracted");
+      mkdirSync(extracted, { recursive: true });
+      execFileSync("tar", ["-xzf", outPath, "-C", extracted]);
+
+      const serverCompile = await build({
+        entryPoints: [join(extracted, "index.server.ts")],
+        bundle: true,
+        format: "cjs",
+        platform: "node",
+        target: "node20",
+        write: false,
+        external: [
+          "node:*",
+          "@getpaseo/plugin",
+          "@getpaseo/plugin/*",
+          "zod",
+        ],
+      });
+      const cjsPath = join(workDir, "server.cjs");
+      writeFileSync(cjsPath, serverCompile.outputFiles[0].text, "utf8");
+
+      const { PortalService } = await import("../server/portal-service.js");
+      const { MemoryPortalStorage } = await import("../server/storage.js");
+      const { SafeLogger } = await import("../server/redact.js");
+
+      const payloadBody = JSON.stringify({
+        ok: true,
+        marker: "nomask-noise-handshake-verified",
+        pad: "x".repeat(320),
+      });
+      const upstream = createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(payloadBody);
+      });
+      await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+      const upstreamAddr = upstream.address();
+      const upstreamPort = typeof upstreamAddr === "object" && upstreamAddr ? upstreamAddr.port : 0;
+
+      const remoteService = new PortalService({
+        storage: new MemoryPortalStorage(),
+        logger: new SafeLogger({ debug: false }),
+        hostLabel: "remote-nomask-test",
+        paseoServerId: "srv_remote_nomask",
+        enableRelay: false,
+        enableDirect: true,
+        directBindHost: "127.0.0.1",
+        enableLocalController: false,
+        portScanIntervalMs: 0,
+      });
+
+      const childHome = join(workDir, "paseo-home");
+      mkdirSync(childHome, { recursive: true });
+      try {
+        await remoteService.start();
+        const remoteBundle = {
+          ...remoteService.getAutoConnectBundle(),
+          directEndpoints: [`127.0.0.1:${remoteService.directPort}`],
+          sshTarget: null,
+        };
+
+        const childScript = `
+          const http = require("node:http");
+          const buf = require("node:buffer");
+          delete http.websocketMask;
+          delete http.websocketUnmask;
+          delete buf.isUtf8;
+
+          const bundle = JSON.parse(process.env.TEST_REMOTE_BUNDLE);
+          const remotePort = Number(process.env.TEST_UPSTREAM_PORT);
+          const mod = require(process.env.TEST_SERVER_CJS);
+          const contribute = mod.default || mod;
+          const handlers = new Map();
+          const cleanup = contribute({
+            handle: (def, fn) => handlers.set(def.name, fn),
+            addHook: () => () => {},
+          });
+
+          (async () => {
+            try {
+              const getState = handlers.get("portal.state.get");
+              const st = await getState({}, { paseo: {} });
+              const openRes = await fetch("http://127.0.0.1:" + st.localControllerPort + "/portal-local/v1/forwards/open", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-Paseo-Portal-Local": "1" },
+                body: JSON.stringify({
+                  bundle,
+                  remotePort,
+                  path: "/",
+                  name: "NoMask Test",
+                  preferredLocalPort: 0,
+                  visibility: "private",
+                }),
+              });
+              const opened = await openRes.json();
+              if (!openRes.ok || opened.forward?.status !== "active") {
+                throw new Error("Forward failed: " + JSON.stringify(opened));
+              }
+              const authRes = await fetch(opened.launchUrl, { redirect: "manual" });
+              const cookie = (authRes.headers.get("set-cookie") || "").split(";")[0];
+              const pageRes = await fetch("http://127.0.0.1:" + opened.forward.actualLocalPort + "/", {
+                headers: cookie ? { Cookie: cookie } : {},
+              });
+              const text = await pageRes.text();
+              if (pageRes.status !== 200 || !text.includes("nomask-noise-handshake-verified")) {
+                throw new Error("Unexpected response: status=" + pageRes.status + " body=" + text.slice(0, 200));
+              }
+              console.log("NOMASK_OK:" + opened.forward.activeTransport);
+            } finally {
+              if (typeof cleanup === "function") await cleanup();
+            }
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+        `;
+
+        const childOutput = await new Promise<string>((resolve, reject) => {
+          const child = spawn(process.execPath, ["-e", childScript], {
+            env: {
+              ...process.env,
+              PASEO_HOME: childHome,
+              NODE_PATH: join(root, "node_modules"),
+              TEST_SERVER_CJS: cjsPath,
+              TEST_REMOTE_BUNDLE: JSON.stringify(remoteBundle),
+              TEST_UPSTREAM_PORT: String(upstreamPort),
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let stdout = "";
+          let stderr = "";
+          const timer = setTimeout(() => {
+            child.kill("SIGKILL");
+            reject(new Error(`Timed out waiting for child process: stdout=${stdout} stderr=${stderr}`));
+          }, 15_000);
+          child.stdout.on("data", (chunk: Buffer) => {
+            stdout += chunk.toString("utf8");
+          });
+          child.stderr.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
+          child.once("exit", (code) => {
+            clearTimeout(timer);
+            if (code === 0) resolve(stdout);
+            else reject(new Error(`Child exited ${code}: stdout=${stdout} stderr=${stderr}`));
+          });
+        });
+
+        expect(childOutput).toContain("NOMASK_OK:direct");
+      } finally {
+        await remoteService.stop();
+        await new Promise<void>((resolve) => upstream.close(() => resolve()));
+      }
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
     }
   });
 
@@ -515,7 +683,7 @@ echo "FAKE_PASEO_OK $@"
 
   it("uses argv mode by default, falls back to ACKed stdin, and preserves full PeerInstallError logs", async () => {
     const sampleBundle = {
-      version: "0.4.0",
+      version: "0.4.1",
       tarGzBase64: Buffer.from("fake-tar-gz-content").toString("base64"),
       byteLength: 19,
     };
@@ -666,7 +834,7 @@ echo "FAKE_PASEO_OK $@"
     }
 
     const sampleBundle = {
-      version: "0.4.0",
+      version: "0.4.1",
       tarGzBase64: encodeUtf8Base64("browser-safe-tar-gz"),
       byteLength: 19,
     };
@@ -735,7 +903,7 @@ echo "FAKE_PASEO_OK $@"
       version: string;
       files?: string[];
     };
-    expect(pkg.version).toBe("0.4.0");
+    expect(pkg.version).toBe("0.4.1");
     expect(pkg.files).toContain("assets/");
 
     const manifest = JSON.parse(readFileSync(join(root, "paseo-plugin.json"), "utf8")) as {

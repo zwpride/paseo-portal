@@ -606,14 +606,14 @@ export class PortalClientNode {
     server.requestTimeout = 0;
 
     server.on("request", (req, res) => {
-      this.#handleLocalHttpRequest(runtime, req, res);
+      void this.#handleLocalHttpRequest(runtime, req, res);
     });
     server.on("connect", (_req, socket) => {
       socket.write("HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n");
       socket.destroy();
     });
     server.on("upgrade", (req, socket, head) => {
-      this.#handleLocalUpgrade(runtime, req, socket, head);
+      void this.#handleLocalUpgrade(runtime, req, socket, head);
     });
 
     try {
@@ -1433,11 +1433,11 @@ export class PortalClientNode {
     }
   }
 
-  #handleLocalHttpRequest(
+  async #handleLocalHttpRequest(
     runtime: ForwardRuntime,
     req: IncomingMessage,
     res: ServerResponse,
-  ): void {
+  ): Promise<void> {
     const decision = validateLocalIngressRequest(req, res, {
       localPort: runtime.actualPort,
       auth: runtime.auth,
@@ -1451,7 +1451,19 @@ export class PortalClientNode {
       return;
     }
 
-    const conn = this.#hosts.get(runtime.config.hostRefId);
+    const methodUpper = (req.method ?? "GET").toUpperCase();
+    const isIdempotentRead = methodUpper === "GET" || methodUpper === "HEAD";
+    let conn = this.#hosts.get(runtime.config.hostRefId);
+    if (
+      isIdempotentRead &&
+      conn &&
+      (!conn.authenticated || !conn.mux?.isOpen) &&
+      conn.status !== "auth_failed"
+    ) {
+      await this.connectHost(runtime.config.hostRefId, Math.min(this.#connectTimeoutMs, 3_500));
+      if (res.writableEnded || res.destroyed || req.destroyed) return;
+      conn = this.#hosts.get(runtime.config.hostRefId);
+    }
     if (!conn || !conn.authenticated || !conn.mux?.isOpen) {
       const fault =
         conn?.fault ??
@@ -1583,12 +1595,12 @@ export class PortalClientNode {
     stream.res.end();
   }
 
-  #handleLocalUpgrade(
+  async #handleLocalUpgrade(
     runtime: ForwardRuntime,
     req: IncomingMessage,
     socket: Duplex,
     head: Buffer,
-  ): void {
+  ): Promise<void> {
     const upgradeHeader = firstHeaderValue(req.headers, "upgrade")?.toLowerCase();
     if (upgradeHeader !== "websocket") {
       socket.write("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n");
@@ -1613,7 +1625,12 @@ export class PortalClientNode {
       return;
     }
 
-    const conn = this.#hosts.get(runtime.config.hostRefId);
+    let conn = this.#hosts.get(runtime.config.hostRefId);
+    if (conn && (!conn.authenticated || !conn.mux?.isOpen) && conn.status !== "auth_failed") {
+      await this.connectHost(runtime.config.hostRefId, Math.min(this.#connectTimeoutMs, 3_500));
+      if (socket.destroyed) return;
+      conn = this.#hosts.get(runtime.config.hostRefId);
+    }
     if (!conn || !conn.authenticated || !conn.mux?.isOpen) {
       socket.write(
         "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nRemote host unavailable",

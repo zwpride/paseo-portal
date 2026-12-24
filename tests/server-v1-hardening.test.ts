@@ -83,7 +83,7 @@ describe("v1.0.0 server hardening", () => {
     await service.start();
     const port = service.localControllerPort!;
     expect(port).toBeGreaterThan(0);
-    expect(service.getState().version).toBe("0.4.0");
+    expect(service.getState().version).toBe("0.4.1");
 
     try {
       // 1. PNA CORS preflight from https://app.paseo.sh
@@ -131,7 +131,7 @@ describe("v1.0.0 server hardening", () => {
           defaultAutoOpen: boolean;
         };
       };
-      expect(updatedState.version).toBe("0.4.0");
+      expect(updatedState.version).toBe("0.4.1");
       expect(updatedState.settings.autoForwardNewPorts).toBe(true);
       expect(updatedState.settings.notifyOnNewPort).toBe(false);
       expect(updatedState.settings.defaultAutoOpen).toBe(false);

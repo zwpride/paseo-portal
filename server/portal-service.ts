@@ -55,7 +55,7 @@ import {
   type PortalStorage,
 } from "./storage.js";
 
-const PLUGIN_VERSION = "0.4.0";
+const PLUGIN_VERSION = "0.4.1";
 
 export interface PortalServiceOptions {
   storage?: PortalStorage;

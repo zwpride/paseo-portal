@@ -98,7 +98,11 @@
     "unconfiguredTitle": "发现已连接主机尚未启用 Portal",
     "unconfiguredHint": "点击即可通过 Paseo 通道直接部署预打包插件，无需目标机有 npm、Git 或外网。",
     "dismiss": "暂不提醒",
-    "installFailed": "一键安装失败"
+    "installFailed": "一键安装失败",
+    "upgradeLocalTitle": "本机 Portal 需要更新（v{local} → v{remote}）",
+    "upgradeLocalHint": "检测到你的本机 Portal 版本较旧，点击即可一键无缝更新并恢复浏览器端口转发。",
+    "upgradeLocalBtn": "⚡ 一键更新 {host} 至 v{remote}",
+    "upgradedToast": "已将 {host} 更新至 v{version}"
   },
   "settings": {
     "title": "Portal",

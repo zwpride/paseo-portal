@@ -42,6 +42,8 @@ import {
 import { messages } from "./messages.js";
 import {
   PeerInstallError,
+  classifyLocalClientCandidates,
+  detectClientPlatform,
   installPortalToPeerHost,
   type PeerInstallStage,
 } from "./peer-installer.js";
@@ -79,14 +81,22 @@ function RpcBridgeRelay({
   localControllerPort,
   hostRefId,
   sessionId,
+  onClosed,
 }: {
   localControllerPort: number;
   hostRefId: string;
   sessionId: string;
+  onClosed?: () => void;
 }) {
   const sendBridge = useRpc(Rpc.bridgeSend);
   const closeBridge = useRpc(Rpc.bridgeClose);
   const wsRef = useRef<WebSocket | null>(null);
+  const onClosedRef = useRef(onClosed);
+  const sendBridgeRef = useRef(sendBridge);
+  const closeBridgeRef = useRef(closeBridge);
+  onClosedRef.current = onClosed;
+  sendBridgeRef.current = sendBridge;
+  closeBridgeRef.current = closeBridge;
 
   useEffect(() => {
     const ws = new WebSocket(
@@ -98,8 +108,16 @@ function RpcBridgeRelay({
     ws.onmessage = (event) => {
       if (!(event.data instanceof ArrayBuffer)) return;
       const packet = encodeBridgePacket(sessionId, new Uint8Array(event.data));
-      void sendBridge(packet).catch(() => undefined);
+      void sendBridgeRef.current(packet).catch(() => undefined);
     };
+
+    const notifyClosed = () => {
+      if (wsRef.current !== ws) return;
+      wsRef.current = null;
+      onClosedRef.current?.();
+    };
+    ws.onerror = notifyClosed;
+    ws.onclose = notifyClosed;
 
     return () => {
       wsRef.current = null;
@@ -108,9 +126,9 @@ function RpcBridgeRelay({
       } catch {
         // Ignore.
       }
-      void closeBridge({ sessionId }).catch(() => undefined);
+      void closeBridgeRef.current({ sessionId }).catch(() => undefined);
     };
-  }, [closeBridge, hostRefId, localControllerPort, sendBridge, sessionId]);
+  }, [hostRefId, localControllerPort, sessionId]);
 
   useSubscription(Rpc.bridgeSubscribe, { sessionId }, (chunk) => {
     const ws = wsRef.current;
@@ -364,9 +382,25 @@ export function PortalPortsView({
   const [peerInstallError, setPeerInstallError] = useState<string | null>(null);
   const [showPeerInstallLogs, setShowPeerInstallLogs] = useState(false);
   const [peerScanNonce, setPeerScanNonce] = useState(0);
+  const [localUpgradeStage, setLocalUpgradeStage] = useState<PeerInstallStage | null>(null);
+  const [localUpgradeLogs, setLocalUpgradeLogs] = useState<string[]>([]);
+  const [localUpgradeError, setLocalUpgradeError] = useState<string | null>(null);
+  const [showLocalUpgradeLogs, setShowLocalUpgradeLogs] = useState(false);
+  const [bridgeCooldownTick, setBridgeCooldownTick] = useState(0);
 
   const seenPortsRef = useRef<Set<string> | null>(null);
   const lastAppliedRevisionRef = useRef<number | undefined>(undefined);
+  const bridgeCooldownUntilRef = useRef(0);
+  const bridgeCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (bridgeCooldownTimerRef.current) {
+        clearTimeout(bridgeCooldownTimerRef.current);
+        bridgeCooldownTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (initialPort === undefined) return;
@@ -674,6 +708,8 @@ export function PortalPortsView({
     if (
       hasActiveForward &&
       (targetHost.status === "reconnecting" || targetHost.status === "disconnected") &&
+      targetHost.reconnectAttempt >= 2 &&
+      Date.now() >= bridgeCooldownUntilRef.current &&
       !bridgeSession
     ) {
       const sessionId = `br_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -686,7 +722,7 @@ export function PortalPortsView({
     ) {
       setBridgeSession(null);
     }
-  }, [bridgeSession, hostState, isLocalHostView, localCtrl]);
+  }, [bridgeCooldownTick, bridgeSession, hostState, isLocalHostView, localCtrl]);
 
   const computeBuiltinWebTarget = useCallback(
     (
@@ -1401,6 +1437,136 @@ export function PortalPortsView({
     }
   }, [checkLocal, isLocalHostView, refreshCurrentHostWorkspaces, scanPorts, t, toast]);
 
+  const handleBridgeClosed = useCallback(() => {
+    bridgeCooldownUntilRef.current = Date.now() + 12_000;
+    setBridgeSession(null);
+    if (bridgeCooldownTimerRef.current) {
+      clearTimeout(bridgeCooldownTimerRef.current);
+    }
+    bridgeCooldownTimerRef.current = setTimeout(() => {
+      bridgeCooldownTimerRef.current = null;
+      setBridgeCooldownTick((n) => n + 1);
+    }, 12_100);
+  }, []);
+
+  const localNeedsUpgrade = Boolean(
+    !isLocalHostView &&
+      localCtrl &&
+      hostState &&
+      localCtrl.state.version !== hostState.version,
+  );
+
+  const localUpgradePeer = useMemo(() => {
+    if (!localNeedsUpgrade || !localCtrl) return null;
+    const online = hosts.filter((h) => h.status === "online" && h.serverId !== host.id);
+    const exact = online.find((h) =>
+      isPeerRunningLocalController({
+        peer: { serverId: h.serverId, label: h.label },
+        localCtrlState: localCtrl.state,
+      }),
+    );
+    if (exact) {
+      return { serverId: exact.serverId, label: exact.label };
+    }
+    const primary = classifyLocalClientCandidates({
+      clientPlatform: detectClientPlatform(),
+      peers: online.map((h) => ({ serverId: h.serverId, label: h.label })),
+    }).primary[0];
+    if (primary) {
+      return { serverId: primary.serverId, label: primary.label };
+    }
+    return null;
+  }, [host.id, hosts, localCtrl, localNeedsUpgrade]);
+
+  const handleUpgradeLocalController = useCallback(async () => {
+    if (!localUpgradePeer || !hostState) return;
+    setLocalUpgradeStage("bundling");
+    setLocalUpgradeError(null);
+    setLocalUpgradeLogs([]);
+    setShowLocalUpgradeLogs(false);
+    try {
+      await installPortalToPeerHost({
+        targetServerId: localUpgradePeer.serverId,
+        fetchBundle: () => fetchSelfBundle({}),
+        onStage: (stage) => setLocalUpgradeStage(stage),
+        onLog: (lines) => setLocalUpgradeLogs(lines),
+      });
+
+      const deadline = Date.now() + 12_000;
+      let latestFound: { port: number; state: PortalFullState } | null = null;
+      while (Date.now() < deadline) {
+        const found = await discoverLocalControllerQuick(400);
+        if (found) {
+          latestFound = found;
+          if (found.state.version === hostState.version) break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+
+      if (latestFound) {
+        setLocalCtrl(latestFound);
+        lastPushedDigest.current = "";
+        if (remoteBundle) {
+          try {
+            const synced = await fetchLocalJson<{ state: PortalFullState; hosts: Array<{ id: string }> }>(
+              latestFound.port,
+              "/portal-local/v1/hosts/sync",
+              {
+                method: "POST",
+                body: JSON.stringify({ bundle: remoteBundle }),
+              },
+              3_000,
+            );
+            setLocalCtrl({ port: latestFound.port, state: synced.state });
+            const targetHostRefId = synced.hosts[0]?.id;
+            if (targetHostRefId) {
+              const reconnected = await fetchLocalJson<PortalFullState>(
+                latestFound.port,
+                "/portal-local/v1/hosts/reconnect",
+                {
+                  method: "POST",
+                  body: JSON.stringify({ hostRefId: targetHostRefId }),
+                },
+                3_000,
+              );
+              setLocalCtrl({ port: latestFound.port, state: reconnected });
+            }
+          } catch {
+            // Sync/reconnect will retry automatically on the next poll tick.
+          }
+        }
+        if (latestFound.state.version === hostState.version) {
+          setLocalUpgradeLogs([]);
+          setShowLocalUpgradeLogs(false);
+        }
+        toast.show(
+          t("oneClick.upgradedToast")
+            .replace("{host}", localUpgradePeer.label)
+            .replace("{version}", latestFound.state.version),
+          { variant: "success" },
+        );
+      } else {
+        toast.show(
+          t("oneClick.upgradedToast")
+            .replace("{host}", localUpgradePeer.label)
+            .replace("{version}", hostState.version),
+          { variant: "success" },
+        );
+      }
+      setPeerScanNonce((n) => n + 1);
+    } catch (err) {
+      const msg = formatErrorMessage(err);
+      if (err instanceof PeerInstallError && err.logs.length > 0) {
+        setLocalUpgradeLogs(err.logs);
+      }
+      setLocalUpgradeError(msg);
+      setShowLocalUpgradeLogs(true);
+      toast.error(`${t("oneClick.installFailed")}: ${msg}`);
+    } finally {
+      setLocalUpgradeStage(null);
+    }
+  }, [fetchSelfBundle, hostState, localUpgradePeer, remoteBundle, t, toast]);
+
   const handleCopy = useCallback(
     async (text: string, msg: string) => {
       try {
@@ -1557,6 +1723,7 @@ export function PortalPortsView({
             localControllerPort={localCtrl.port}
             hostRefId={bridgeSession.hostRefId}
             sessionId={bridgeSession.sessionId}
+            onClosed={handleBridgeClosed}
           />
         ) : null}
         <PortalWebViewer
@@ -1584,6 +1751,7 @@ export function PortalPortsView({
           localControllerPort={localCtrl.port}
           hostRefId={bridgeSession.hostRefId}
           sessionId={bridgeSession.sessionId}
+          onClosed={handleBridgeClosed}
         />
       ) : null}
 
@@ -1797,6 +1965,60 @@ export function PortalPortsView({
             />
           </View>
         </View>
+
+        {/* Local controller upgrade banner when remote and local Portal versions differ */}
+        {(localNeedsUpgrade && localCtrl && hostState) || localUpgradeError || localUpgradeLogs.length > 0 ? (
+          <View
+            style={[
+              styles.card,
+              {
+                borderColor: localUpgradeError ? colors.statusDanger : colors.statusWarning,
+              },
+            ]}
+          >
+            {localNeedsUpgrade && localCtrl && hostState ? (
+              <View style={{ gap: 8 }}>
+                <View style={{ gap: 2 }}>
+                  <Text style={styles.sectionTitle}>
+                    {t("oneClick.upgradeLocalTitle")
+                      .replace("{local}", localCtrl.state.version)
+                      .replace("{remote}", hostState.version)}
+                  </Text>
+                  <Text style={styles.muted}>{t("oneClick.upgradeLocalHint")}</Text>
+                </View>
+                {localUpgradePeer ? (
+                  <View style={styles.row}>
+                    <ActionButton
+                      label={t("oneClick.upgradeLocalBtn")
+                        .replace("{host}", localUpgradePeer.label)
+                        .replace("{remote}", hostState.version)}
+                      loading={Boolean(localUpgradeStage)}
+                      loadingLabel={
+                        localUpgradeStage === "bundling"
+                          ? t("oneClick.stageBundling")
+                          : localUpgradeStage === "connecting"
+                            ? t("oneClick.stageConnecting").replace("{host}", localUpgradePeer.label)
+                            : localUpgradeStage === "transferring"
+                              ? t("oneClick.stageTransferring").replace("{host}", localUpgradePeer.label)
+                              : t("oneClick.stageActivating").replace("{host}", localUpgradePeer.label)
+                      }
+                      primary
+                      onPress={() => void handleUpgradeLocalController()}
+                      colors={colors}
+                    />
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+            <InstallLogViewer
+              colors={colors}
+              logs={localUpgradeLogs}
+              error={localUpgradeError}
+              expanded={showLocalUpgradeLogs}
+              onToggleExpanded={() => setShowLocalUpgradeLogs((v) => !v)}
+            />
+          </View>
+        ) : null}
 
         {/* Quick open unified omnibox */}
         <View style={styles.card}>

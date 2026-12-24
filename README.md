@@ -11,13 +11,14 @@ Open, interact with, and debug remote loopback web apps directly inside Paseo We
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Paseo](https://img.shields.io/badge/Paseo-%3E%3D0.22.0-5B8DEF.svg)](https://paseo.sh)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org)
-[![Release](https://img.shields.io/badge/Release-v0.4.0-success.svg)](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.0)
+[![Release](https://img.shields.io/badge/Release-v0.4.1-success.svg)](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.1)
+[![Marketplace](https://img.shields.io/badge/Paseo%20Marketplace-zwpride%2Fportal-6E56CF.svg)](https://paseo.sh/plugins/zwpride/portal)
 
 <br />
 
 ![Paseo Portal Interface](assets/screenshot-en.png)
 
-[Quick Start](#installation) · [Architecture](#architecture) · [Features](#features-v040) · [Usage](#usage) · [Security](#security-boundaries) · [Contributing](#community--contributing) · [Changelog](CHANGELOG.md)
+[Quick Start](#installation) · [Architecture](#architecture) · [Features](#features-v041) · [Usage](#usage) · [Security](#security-boundaries) · [Contributing](#community--contributing) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -40,7 +41,10 @@ When an AI coding agent builds a dashboard, Jupyter notebook, Vite dev server, o
 Requirements: **Paseo `>= 0.22.0`**, **Node.js `>= 22`**, macOS or Linux, and `npm` on the daemon `PATH` when installing from Git.
 
 ```bash
-# Install on the remote host running your web services
+# Install from the official Paseo Plugin Marketplace
+paseo plugin add zwpride/portal
+
+# Or install the latest commit directly from GitHub
 paseo plugin add git:zwpride/paseo-portal
 
 # Or install from a local checkout
@@ -50,7 +54,7 @@ paseo plugin add /path/to/paseo-portal
 paseo plugin ls
 ```
 
-> **Offline / air-gapped environments**: Download the pre-bundled, unminified `paseo-portal-0.4.0.tar.gz` archive from [Releases](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.0), extract it, and install the extracted directory with `paseo plugin add <extracted-dir>`. Ensure **Portal** is enabled under **Settings → Plugins**.
+> **Offline / air-gapped environments**: Download the pre-bundled, unminified `paseo-portal-0.4.1.tar.gz` archive from [Releases](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.1), extract it, and install the extracted directory with `paseo plugin add <extracted-dir>`. Ensure **Portal** is enabled under **Settings → Plugins**.
 
 ### Update, Reload & Uninstall
 
@@ -84,7 +88,7 @@ rm -rf "${PASEO_HOME:-$HOME/.paseo}/portal"
                                        | fetch / XHR / SSE / WebSocket
                                        v
 +-----------------------------------------------------------------------------+
-| Remote Paseo Portal Plugin (v0.4.0 — install once here)                     |
+| Remote Paseo Portal Plugin (v0.4.1 — install once here)                     |
 | - PortalWebViewerService (loopback HTML/CSS/JS/image bundler + SSE/WS proxy)|
 | - Port scanner + HTTP status / <title> probe + internal-port protection     |
 +--------------------------------------+--------------------------------------+
@@ -99,7 +103,7 @@ rm -rf "${PASEO_HOME:-$HOME/.paseo}/portal"
 
 ---
 
-## Features (v0.4.0)
+## Features (v0.4.1)
 
 | Feature | Description |
 | --- | --- |

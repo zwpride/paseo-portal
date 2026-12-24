@@ -4,6 +4,16 @@ All notable changes to **Paseo Portal** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.1] - 2026-12-24
+
+### Fixed
+- **Self-install bundle `ws` masking crash on older Node runtimes (`scripts/build-self-bundle.ts`, `scripts/check-bundles.ts`)**: fixed `bufferutil` / `utf-8-validate` optional addon stubs that returned `{ default: null }` instead of throwing `MODULE_NOT_FOUND`, which caused `ws.send()` to throw `TypeError: bufferUtil.mask is not a function` on frames `>= 48` bytes (including the 216-byte `e2ee_hello` Noise NK handshake) on embedded Node runtimes without `node:http.websocketMask`. Defined `WS_NO_BUFFER_UTIL` / `WS_NO_UTF_8_VALIDATE` at bundle time and added a bundle check guard plus a runtime regression test.
+- **Handshake diagnostics & cold-start/reconnect `GET`/`HEAD` readiness (`server/remote-node.ts`, `server/client-node.ts`)**: logged sanitized error details on Noise handshake rejection/early socket close, and waited briefly for reconnection on idempotent `GET`/`HEAD` requests and WebSocket upgrades while keeping `POST`/mutating requests fail-fast (`503`) to prevent accidental replay.
+- **`RpcBridgeRelay` lifecycle (`client/portal-screen.tsx`)**: stabilized `useRpc` refs so re-renders never tear down active bridge sockets, added a 12s retry cooldown on close/error, and waited until `reconnectAttempt >= 2` before activating the RPC fallback so initial Direct/Relay handshakes are not interrupted.
+
+### Added
+- **One-click local controller upgrade (`client/portal-screen.tsx`, `client/locales/*.json`)**: when viewing a remote host whose Portal version differs from the local controller (`v0.4.0` → `v0.4.1`), displays an inline update card with live diagnostic logs and automatic post-upgrade bundle re-sync and reconnect.
+
 ## [0.4.0] - 2026-12-24
 
 Consolidated pre-1.0 release delivering the single-install Enhanced Paseo Web Viewer, workspace entry points, bidirectional one-click cross-host installer (with zero-CLI fallback and live diagnostic logs), local-host target filtering, offline manual install fallback, and the 3-page interactive showcase suite.

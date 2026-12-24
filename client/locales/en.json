@@ -98,7 +98,11 @@
     "unconfiguredTitle": "Connected hosts without Portal",
     "unconfiguredHint": "One click deploys the pre-bundled plugin directly over Paseo — no npm or internet required.",
     "dismiss": "Dismiss",
-    "installFailed": "Auto-install failed"
+    "installFailed": "Auto-install failed",
+    "upgradeLocalTitle": "Local Portal update required (v{local} → v{remote})",
+    "upgradeLocalHint": "Your local Portal controller is running an older version. Update in one click to restore external browser forwarding.",
+    "upgradeLocalBtn": "⚡ Update {host} to v{remote}",
+    "upgradedToast": "Updated {host} to v{version}"
   },
   "settings": {
     "title": "Portal",

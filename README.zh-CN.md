@@ -11,13 +11,14 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Paseo](https://img.shields.io/badge/Paseo-%3E%3D0.22.0-5B8DEF.svg)](https://paseo.sh)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933.svg)](https://nodejs.org)
-[![Release](https://img.shields.io/badge/Release-v0.4.0-success.svg)](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.0)
+[![Release](https://img.shields.io/badge/Release-v0.4.1-success.svg)](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.1)
+[![Marketplace](https://img.shields.io/badge/Paseo%20Marketplace-zwpride%2Fportal-6E56CF.svg)](https://paseo.sh/plugins/zwpride/portal)
 
 <br />
 
 ![Paseo Portal 界面预览](assets/screenshot-zh-CN.png)
 
-[快速安装](#安装方式) · [架构图](#架构图) · [核心特性](#核心特性v040) · [使用指南](#使用指南) · [安全边界](#安全边界) · [参与贡献](#欢迎试用与参与贡献) · [更新日志](CHANGELOG.md)
+[快速安装](#安装方式) · [架构图](#架构图) · [核心特性](#核心特性v041) · [使用指南](#使用指南) · [安全边界](#安全边界) · [参与贡献](#欢迎试用与参与贡献) · [更新日志](CHANGELOG.md)
 
 </div>
 
@@ -40,7 +41,10 @@
 环境要求：**Paseo `>= 0.22.0`**、**Node.js `>= 22`**、macOS 或 Linux；通过 Git 安装时需保证 daemon 的 `PATH` 中包含 `npm`。
 
 ```bash
-# 在运行 Web 服务的远端主机执行一次即可
+# 从官方 Paseo 插件市场安装
+paseo plugin add zwpride/portal
+
+# 或直接从 GitHub 安装最新提交
 paseo plugin add git:zwpride/paseo-portal
 
 # 或从本地源码目录安装
@@ -50,7 +54,7 @@ paseo plugin add /path/to/paseo-portal
 paseo plugin ls
 ```
 
-> **离线 / 内网环境**：也可以前往 [Releases](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.0) 下载未混淆的 `paseo-portal-0.4.0.tar.gz` 离线包，解压后使用 `paseo plugin add <解压目录>` 安装。完成后请在 **Settings → Plugins** 中确认已启用 **Portal**。
+> **离线 / 内网环境**：也可以前往 [Releases](https://github.com/zwpride/paseo-portal/releases/tag/v0.4.1) 下载未混淆的 `paseo-portal-0.4.1.tar.gz` 离线包，解压后使用 `paseo plugin add <解压目录>` 安装。完成后请在 **Settings → Plugins** 中确认已启用 **Portal**。
 
 ### 更新、热重载与卸载
 
@@ -84,7 +88,7 @@ rm -rf "${PASEO_HOME:-$HOME/.paseo}/portal"
                                        | fetch / XHR / SSE / WebSocket
                                        v
 +-----------------------------------------------------------------------------+
-| 远端 Paseo Portal 插件 (v0.4.0，只需在此安装一次)                            |
+| 远端 Paseo Portal 插件 (v0.4.1，只需在此安装一次)                            |
 | - PortalWebViewerService (回环 HTML/CSS/JS/图片内联 + 流式 SSE/WS 代理)      |
 | - 自动端口扫描 + HTTP 状态码 / <title> 探测 + 内部控制端口保护               |
 +--------------------------------------+--------------------------------------+
@@ -99,7 +103,7 @@ rm -rf "${PASEO_HOME:-$HOME/.paseo}/portal"
 
 ---
 
-## 核心特性（v0.4.0）
+## 核心特性（v0.4.1）
 
 | 能力 | 说明 |
 | --- | --- |

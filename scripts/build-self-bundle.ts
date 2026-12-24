@@ -26,21 +26,49 @@ const BARE_NODE_BUILTINS = new Set(
 
 const OPTIONAL_NATIVE_ADDONS = new Set(["bufferutil", "utf-8-validate"]);
 
+function stripOptionalWsAddonBlock(source: string, envGuard: string): string {
+  const marker = `} else if (!process.env.${envGuard}) {`;
+  const idx = source.indexOf(marker);
+  if (idx === -1) return source;
+  let depth = 1;
+  let pos = idx + marker.length;
+  while (pos < source.length && depth > 0) {
+    const ch = source[pos++];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") depth -= 1;
+  }
+  if (depth !== 0) {
+    throw new Error(`Unbalanced braces while stripping ${envGuard} block in ws`);
+  }
+  return `${source.slice(0, idx + 1)}${source.slice(pos)}`;
+}
+
 function createSelfBundleServerPlugin(): Plugin {
   return {
     name: "paseo-portal-self-bundle-server",
     setup(pluginBuild) {
-      // Stub ws optional native addons so zero node_modules are required at runtime.
+      // Stub ws optional native addons so zero node_modules are required at runtime
+      // and Node's optional require try/catch falls back cleanly instead of receiving null.
       pluginBuild.onResolve({ filter: /^(?:bufferutil|utf-8-validate)$/ }, (args) => {
         if (OPTIONAL_NATIVE_ADDONS.has(args.path)) {
           return { path: args.path, namespace: "optional-native-stub" };
         }
         return null;
       });
-      pluginBuild.onLoad({ filter: /.*/, namespace: "optional-native-stub" }, () => ({
-        contents: "export default null;\n",
+      pluginBuild.onLoad({ filter: /.*/, namespace: "optional-native-stub" }, (args) => ({
+        contents: `const err = new Error("Cannot find module '${args.path}'"); err.code = "MODULE_NOT_FOUND"; throw err;\n`,
         loader: "js",
       }));
+
+      // Remove ws's optional native addon fallback branches directly because
+      // minifySyntax: false keeps dead `else if (false)` AST nodes in unminified output.
+      pluginBuild.onLoad({ filter: /ws[\\/]lib[\\/](?:buffer-util|validation)\.js$/ }, (args) => {
+        const raw = readFileSync(args.path, "utf8");
+        const contents = args.path.endsWith("buffer-util.js")
+          ? stripOptionalWsAddonBlock(raw, "WS_NO_BUFFER_UTIL")
+          : stripOptionalWsAddonBlock(raw, "WS_NO_UTF_8_VALIDATE");
+        return { contents, loader: "js" };
+      });
 
       // Normalize bare Node built-in specifiers (e.g. "http", "crypto") to "node:*" externals.
       pluginBuild.onResolve({ filter: /^[a-z][a-z0-9/_-]*$/i }, (args) => {
@@ -205,6 +233,10 @@ export async function buildSelfInstallBundle(options?: {
         format: "esm",
         platform: "node",
         target: "node20",
+        define: {
+          "process.env.WS_NO_BUFFER_UTIL": '"1"',
+          "process.env.WS_NO_UTF_8_VALIDATE": '"1"',
+        },
         minifyWhitespace: false,
         minifySyntax: false,
         keepNames: true,

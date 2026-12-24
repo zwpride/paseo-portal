@@ -766,9 +766,14 @@ export class PortalRemoteNode {
           drainEarly();
         }
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         earlyMessages.length = 0;
-        this.#logger.warn(`remote Noise handshake rejected (${session.connectionId.slice(0, 8)})`);
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const closedEarly = rawMsg.startsWith("Connection closed during handshake");
+        const prefix = closedEarly
+          ? "remote data socket closed before handshake completed"
+          : "remote Noise handshake rejected";
+        this.#logger.warn(`${prefix} (${session.connectionId.slice(0, 8)}): ${rawMsg.slice(0, 140)}`);
         this.#closeDataSession(session, 1008, "secure handshake failed");
       });
   }

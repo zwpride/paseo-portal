@@ -1,6 +1,6 @@
 # Contributing to Paseo Portal
 
-Thank you for helping improve **Paseo Portal** (`0.4.0`). We welcome bug reports, compatibility notes for web apps and frameworks, documentation fixes, and pull requests.
+Thank you for helping improve **Paseo Portal** (`0.4.1`). We welcome bug reports, compatibility notes for web apps and frameworks, documentation fixes, and pull requests.
 
 ## Development setup
 
@@ -50,7 +50,7 @@ When editing `OVERVIEW.md` or `OVERVIEW.zh-CN.md`, keep them compliant with Pase
 
 ## 简体中文指南
 
-欢迎为 **Paseo Portal**（`0.4.0`）贡献代码、文档改进、框架兼容性反馈或 Bug 报告！
+欢迎为 **Paseo Portal**（`0.4.1`）贡献代码、文档改进、框架兼容性反馈或 Bug 报告！
 
 1. **本地开发与热重载**：要求 Node.js `>= 22`、Paseo `>= 0.22.0` 与 `npm`。克隆后执行 `npm install`，修改代码后运行 `paseo plugin reload paseo-portal`。
 2. **提交 PR 前必跑校验**：

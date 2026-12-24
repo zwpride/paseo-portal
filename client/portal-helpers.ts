@@ -2,7 +2,7 @@ import type { DetectedPortService, ForwardEntryState } from "../shared/types.js"
 
 export const LOCAL_HOST_SELECTOR = "__local__";
 export const MAC_INSTALL_CMD = "paseo plugin add git:zwpride/paseo-portal";
-export const OFFLINE_BUNDLE_VERSION = "0.4.0";
+export const OFFLINE_BUNDLE_VERSION = "0.4.1";
 
 export function buildLocalOfflineBundleFilename(version = OFFLINE_BUNDLE_VERSION): string {
   return `paseo-portal-${version}.tar.gz`;
